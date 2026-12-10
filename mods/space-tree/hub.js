@@ -11,6 +11,8 @@ function setLayout(tree) {
     if (result.code !== 0) throw new Error(result.stderr?.trim() || `layout.set exited ${result.code}`);
   });
 }
+// A grid whose write failed is retried at most this often; a changed grid is tried at once.
+const HUB_RETRY_MS = 10000;
 const reportError = error => notify({ title: 'hub', body: String(error?.message ?? error), level: 'error', timeout: 6000 });
 
 export default class Hub {
@@ -87,6 +89,7 @@ export default class Hub {
       this.rebuildTimer?.cancel(); this.pendingSignature = null; return;
     }
     if (signature === this.pendingSignature) return;
+    if (this.failed?.signature === signature && Date.now() - this.failed.at < HUB_RETRY_MS) return;
     this.rebuildTimer?.cancel(); this.pendingSignature = signature;
     this.rebuildTimer = cx.timer.after(500, cx => { this.pendingSignature = null; this.apply(cx); });
   }
@@ -113,7 +116,7 @@ export default class Hub {
           this.opening = false;
           if (this.closed) break;
           if (applied !== this.request) continue;
-          this.signature = signature; this.appliedFocus = focusedAddress;
+          this.signature = signature; this.appliedFocus = focusedAddress; this.failed = null;
           // Flags may have changed while the write was in flight; select what they say now.
           const child = this.wantChild(), open = child === 'hub-view';
           this.showChild(child);
@@ -127,7 +130,9 @@ export default class Hub {
           }
         } while (applied !== this.request);
       } catch (error) {
-        this.signature = ''; reportError(error);
+        const failedSignature = this.gridSignature();
+        if (this.failed?.signature !== failedSignature) reportError(error);
+        this.signature = ''; this.failed = { signature: failedSignature, at: Date.now() };
         // Only the first write of a closed-to-open transition rolls back; a failed rebuild of an open hub just retries.
         if (this.opening && this.active()) { setShared('hub.open', false); setShared('report.open', this.reportBeforeOpen); this.zoomed = null; }
         this.opening = false;

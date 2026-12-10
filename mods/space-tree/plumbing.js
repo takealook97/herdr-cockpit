@@ -35,6 +35,7 @@ export default class Spaces extends View {
     this.pressed = null;
     this.over = null;
     this.machines = [];
+    this.machinesError = null; // why the last machine list read failed, null after a success
     this.reconnecting = JSON.parse(localStorage.getItem("machines.reconnecting") ?? "{}");
     for (const state of Object.values(this.reconnecting)) state.busy = false;
     this.folded = new Set(JSON.parse(localStorage.getItem("machines.folded") ?? "[]"));
@@ -94,11 +95,36 @@ export default class Spaces extends View {
     return [key, ...(repo ? [...keys].filter((k) => this.git[k]?.repo === repo) : [])];
   }
 
+  // One read at a time; a failure keeps the previous list and is shown in the tree warning.
   refreshMachines(cx) {
+    if (this.machinesBusy) return;
+    this.machinesBusy = true;
     cx.spawn(async cx => {
-      try { const r = await hc(["machine", "ls", "--json"]); if (r.code === 0) this.machines = (JSON.parse(r.stdout).machines ?? []).filter((m) => !m.temporary); } catch {}
-      cx.notify();
+      try {
+        const r = await hc(["machine", "ls", "--json"]);
+        if (r.code !== 0) throw new Error(`exit code ${r.code}${r.stderr ? `: ${r.stderr.trim()}` : ""}`);
+        let list;
+        try { list = JSON.parse(r.stdout).machines ?? []; } catch { throw new Error("invalid JSON"); }
+        if (!Array.isArray(list)) throw new Error("bad machine list");
+        this.machines = list.filter((m) => !m.temporary);
+        this.machinesError = null;
+      } catch (e) {
+        this.machinesError = String(e?.message ?? e);
+      } finally {
+        this.machinesBusy = false;
+        cx.notify();
+      }
     });
+  }
+
+  // Drop git bookkeeping for places no space is at any more.
+  pruneGit() {
+    const ps = panes();
+    const live = new Set(spaces().map((s) => where(s, ps)));
+    const keep = (k) => live.has(k) || this.pending.has(k);
+    this.git = Object.fromEntries(Object.entries(this.git).filter(([k]) => keep(k)));
+    this.checked = Object.fromEntries(Object.entries(this.checked).filter(([k]) => keep(k)));
+    this.unsure = new Set([...this.unsure].filter(keep));
   }
 
   rebuilt(machine) {
@@ -179,14 +205,16 @@ export default class Spaces extends View {
       const r = await exec("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain=v2", "--branch"], { cwd, on });
       if (r.code !== 0) {
         // Only git's own "no" is remembered as no repo; anything else is asked again.
-        if (!/not a git repository/i.test(r.stderr)) this.unsure.add(key);
-        this.git[key] = null;
+        if (/not a git repository/i.test(r.stderr)) this.git[key] = null;
+        else this.uncertain(key);
         return;
       }
       // The repo's own .git folder names it; a worktree's top differs from it.
       const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd, on });
       const common = await exec("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, on });
       const repo = common.stdout.trim();
+      // Without both answers the repo is unknown; grouping by an empty repo would merge unrelated places.
+      if (top.code !== 0 || common.code !== 0 || !repo || !top.stdout.trim()) { this.uncertain(key); return; }
       const name = repo.endsWith("/.git") ? base(repo.slice(0, -5)) : base(repo).replace(/\.git$/, "");
       const info = { name, branch: null, ahead: 0, behind: 0, repo: JSON.stringify([on, repo]), linked: repo !== `${top.stdout.trim()}/.git` };
       for (const line of r.stdout.split("\n")) {
@@ -201,9 +229,13 @@ export default class Spaces extends View {
       if (!on) this.watch(repo, cx);
     } catch {
       // Couldn't ask (the machine is away): keep what it showed, look again later.
-      this.git[key] ??= null;
-      this.unsure.add(key);
+      this.uncertain(key);
     }
+  }
+
+  uncertain(key) {
+    this.git[key] ??= null;
+    this.unsure.add(key);
   }
 
   watch(repo, cx) {

@@ -28,7 +28,7 @@ test('withTimeout rejects a hung operation when controlled sleep completes', asy
   const timer = deferred(), operation = deferred();
   const result = withTimeout(operation.promise, 8, () => timer.promise);
   timer.resolve();
-  await assert.rejects(result, { message: 'timeout' });
+  await assert.rejects(result, { message: /timed out/ });
   operation.reject(new Error('late rejection is handled'));
 });
 

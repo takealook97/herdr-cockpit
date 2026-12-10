@@ -4,7 +4,7 @@ export const POLL_STALE_MS = 20000;
 export function withTimeout(promise, ms, sleep) {
   return Promise.race([
     promise,
-    sleep(ms).then(() => { throw new Error("timeout"); }),
+    sleep(ms).then(() => { throw new Error(`timed out after ${ms / 1000}s`); }),
   ]);
 }
 

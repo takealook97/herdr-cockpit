@@ -1,0 +1,75 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { load, host } from './host.test.mjs';
+import { mergeHuds } from './hub-model.js';
+import * as poll from './poll.js';
+
+const settle = () => new Promise(resolve => setImmediate(resolve));
+const hud = (terminals = [{ address: 't1', model: 'm' }]) => ({ code: 0, stdout: JSON.stringify({ runs: [], terminals }) });
+
+function setup(options = {}) {
+  const h = host();
+  Object.assign(h, { now: 0, sleeps: [], machineNames: ['remote'] }, options);
+  h.cx.sleep = ms => new Promise(resolve => h.sleeps.push({ ms, resolve }));
+  const Hub = class { snapshots = new Map(); init() {} sync() {} };
+  const deps = { ...h.deps, ...poll, Hub, mergeHuds, Date: { now: () => h.now }, Plumbing: class { init() {} }, initRename() {},
+    props: () => ({}), localStorage: { getItem() { return null; } },
+    createPollGate: () => poll.createPollGate({ now: () => h.now }),
+    nextCommand: () => new Promise(() => {}), spaces: () => [], panes: () => [],
+    machines: () => h.machineNames.map(name => ({ name })),
+    exec: (_c, _a, { on }) => h.execute(on ?? null),
+  };
+  h.Tree = load(new URL('./main.js', import.meta.url), 'SpaceTree', deps);
+  h.tree = new h.Tree(); h.tree.init({}, h.cx);
+  h.refresh = () => h.intervals.find(timer => timer.ms === 3000).fn(h.cx);
+  h.tick = async () => { await settle(); for (const s of h.sleeps.splice(0)) s.resolve(); await h.flush(); };
+  return h;
+}
+
+test('a timed-out poll reports the timeout on the following ticks, not "previous poll still running"', async () => {
+  const h = setup({ execute: on => on ? new Promise(() => {}) : Promise.resolve(hud()) });
+  await h.tick();
+  assert.match(h.tree.pollFailures.get('remote'), /timed out/);
+  h.now = 3000; h.refresh(); await h.tick();
+  assert.match(h.tree.pollFailures.get('remote'), /timed out/);
+  assert.doesNotMatch(h.shared.get('hub.lastError'), /previous poll still running/);
+});
+
+test('the tree warning shows the cause and the age of the last good data', async () => {
+  let fail = false;
+  const h = setup({ execute: on => on && fail ? Promise.reject(new Error('offline')) : Promise.resolve(hud()) });
+  h.now = 1000; await h.tick();
+  fail = true; h.now = 1000 + 3 * 60000; h.refresh(); await h.tick();
+  assert.equal(h.tree.staleText(), 'remote: offline · last update 3m ago');
+  assert.ok(h.tree.hub.snapshots.has('remote'), 'old snapshot stays');
+});
+
+test('view.orchError follows the local helper poll', async () => {
+  let fail = true;
+  const h = setup({ machineNames: [], execute: () => fail ? Promise.resolve({ code: 3, stdout: '' }) : Promise.resolve(hud()) });
+  await h.tick();
+  assert.match(h.tree.orchError, /exit code 3/);
+  fail = false; h.now = 3000; h.refresh(); await h.tick();
+  assert.equal(h.tree.orchError, null);
+});
+
+test('a successful local poll publishes hud.panes.local with a numeric at', async () => {
+  const h = setup({ machineNames: [], now: 4242, execute: () => Promise.resolve(hud()) });
+  await h.tick();
+  const value = h.shared.get('hud.panes.local');
+  assert.equal(value.at, 4242);
+  assert.deepEqual(value.runs, []);
+  assert.equal(value.terminals[0].address, 't1');
+});
+
+test('lastModel drops terminals missing from a successful snapshot but keeps failed machines', async () => {
+  let local = Array.from({ length: 20 }, (_, i) => ({ address: `t${i}`, model: 'm' }));
+  let remoteFails = false;
+  const h = setup({ execute: on => on
+    ? (remoteFails ? Promise.reject(new Error('x')) : Promise.resolve(hud([{ address: 'r1', model: 'm' }])))
+    : Promise.resolve(hud(local)) });
+  await h.tick();
+  assert.ok(Object.keys(h.tree.lastModel).length >= 21);
+  local = []; remoteFails = true; h.now = 3000; h.refresh(); await h.tick();
+  assert.deepEqual(Object.keys(h.tree.lastModel), ['remote/r1']);
+});

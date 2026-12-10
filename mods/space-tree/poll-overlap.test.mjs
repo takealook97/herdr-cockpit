@@ -12,11 +12,12 @@ function setup(exec) {
   let now = 0;
   const sleeps = [];
   const Tree = load(new URL('./main.js', import.meta.url), 'SpaceTree', {
-    ...poll, Plumbing: class {}, Date: { now: () => now }, panes: () => [], exec,
+    ...poll, Plumbing: class {}, Date: { now: () => now }, panes: () => [], setShared() {}, exec,
   });
   const tree = new Tree();
   tree.hudInflight = new Map();
   tree.pollFailures = new Map();
+  tree.lastSuccess = new Map();
   tree.pollGate = poll.createPollGate({ now: () => now });
   tree.hub = { snapshots: new Map() };
   const cx = { sleep: ms => new Promise(resolve => sleeps.push({ ms, resolve })) };

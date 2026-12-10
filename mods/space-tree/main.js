@@ -13,6 +13,10 @@ import { menuView } from "./tree-menu.js";
 
 const NEXUS_DIALOG_W = 640, NEXUS_DIALOG_H = 420, NEXUS_HEADER_PX = 26;
 const NEXUS_HEARTBEAT_MS = 2500, NEXUS_OPEN_GRACE_MS = 1500, NEXUS_RECORD_MS = 400;
+const formatAge = ms => {
+  const s = Math.max(0, Math.round(ms / 1000));
+  return s < 60 ? `${s}s ago` : s < 3600 ? `${Math.floor(s / 60)}m ago` : `${Math.floor(s / 3600)}h ago`;
+};
 const HUD = ["-c", 'exec "$HOME/.local/bin/herdr-hud" "$@"', "hud"];
 
 export default class SpaceTree extends Plumbing {
@@ -28,6 +32,8 @@ export default class SpaceTree extends Plumbing {
     this.pollFailures = new Map();
     this.orch = {};
     this.lastModel = {};
+    this.lastSuccess = new Map();
+    this.orchError = null;
     this.orchStale = false;
     this.orchLoaded = false;
     this.highlight = null;
@@ -77,7 +83,11 @@ export default class SpaceTree extends Plumbing {
 
   async pollMachine(cx, machine, token) {
     const previous = this.hudInflight.get(machine), startedAt = Date.now();
-    if (previous) { this.pollFailures.set(machine, "previous poll still running"); return false; }
+    // The host cannot cancel exec, so a timed-out poll keeps its guard; keep its cause too.
+    if (previous) {
+      if (!this.pollFailures.has(machine)) this.pollFailures.set(machine, "previous poll still running");
+      return false;
+    }
     const attempt = { startedAt };
     this.hudInflight.set(machine, attempt);
     const release = () => {
@@ -102,14 +112,47 @@ export default class SpaceTree extends Plumbing {
         info.programKey = !reported || reported === key?.replace(/-code$/, "") ? key : info.program;
         info.at = at;
       }
-      if (this.pollGate.isCurrent(token)) this.hub.snapshots.set(machine, { machine, data });
-      if (this.pollGate.isCurrent(token)) this.pollFailures.delete(machine);
+      if (this.pollGate.isCurrent(token)) this.recordSuccess(machine, data, at);
       return true;
     } catch (error) {
       if (!pending) release();
-      if (this.pollGate.isCurrent(token)) this.pollFailures.set(machine, pollFailureReason(error));
+      if (this.pollGate.isCurrent(token)) this.recordFailure(machine, pollFailureReason(error));
       return false;
     }
+  }
+
+  recordSuccess(machine, data, at) {
+    this.hub.snapshots.set(machine, { machine, data });
+    this.pollFailures.delete(machine);
+    this.lastSuccess.set(machine, at);
+    if (machine != null) return;
+    this.orchError = null;
+    setShared("hud.panes.local", { at, ...data });
+  }
+
+  recordFailure(machine, reason) {
+    this.pollFailures.set(machine, reason);
+    if (machine == null) this.orchError = reason;
+  }
+
+  // Warning text: each failing machine's cause and the age of its last good data.
+  staleText() {
+    const now = Date.now();
+    const lines = [...this.pollFailures].map(([machine, reason]) => {
+      const at = this.lastSuccess.get(machine);
+      return `${machine ?? "local"}: ${reason} · ${at == null ? "no data yet" : `last update ${formatAge(now - at)}`}`;
+    });
+    if (this.machinesError) lines.push(`machine list: ${this.machinesError}`);
+    return lines.join("\n");
+  }
+
+  // Keep remembered models only for terminals in their machine's latest successful snapshot.
+  pruneLastModel(names, results, data) {
+    const polled = new Set(names.filter((_, i) => results[i]));
+    const present = new Set([...data.terminals.map(t => t.address), ...data.runs.flatMap(run => (run.workers ?? []).map(w => w.terminal))]);
+    const machineOf = key => key.includes("/") ? key.slice(0, key.indexOf("/")) : null;
+    this.lastModel = Object.fromEntries(Object.entries(this.lastModel)
+      .filter(([key]) => present.has(key) || !polled.has(machineOf(key))));
   }
 
   applyOrch(cx, names, results, token) {
@@ -123,6 +166,7 @@ export default class SpaceTree extends Plumbing {
     for (const info of data.terminals) {
       if (info.address && info.model) this.lastModel[info.address] = { model: info.model, effort: info.effort, programKey: info.programKey, at: info.at };
     }
+    this.pruneLastModel(names, results, data);
     data.lastModel = this.lastModel;
     this.orch = data;
     this.orchStale = results.some(ok => !ok);
@@ -171,6 +215,7 @@ export default class SpaceTree extends Plumbing {
   }
 
   prune(cx) {
+    this.pruneGit?.();
     const input = this.inputs();
     // Offline machines may return their spaces; only prune when layouts are ready.
     if (input.machines.every(m => m.layout === "ready")) {
@@ -380,7 +425,8 @@ export default class SpaceTree extends Plumbing {
       .on_mouse_up("left", (_e, cx) => clearDrag(this, cx))
       .child(h_flex().h(30).flex_none().pl(12).pr(8).items_center().text_color(t.muted)
         .child(div().flex_1().child("Spaces"))
-        .when(this.orchStale, el => el.child(div().text_size(10).text_color(t.dim).tooltip("herdr-hud unavailable; retaining last data").child("⚠")))
+        .when(this.orchStale || !!this.machinesError, el => el.child(div().text_size(10).text_color(t.dim)
+          .tooltip(`herdr-hud unavailable; retaining last data\n${this.staleText()}`).child("⚠")))
         .child(button("expand-all", "chevron-down", "Expand all", (_e, cx) => this.foldAll(false, cx)))
         .child(button("collapse-all", "chevron-up", "Collapse all", (_e, cx) => this.foldAll(true, cx)))
         .child(button("new-space", "plus", "New space", () => run("space.new"))))
