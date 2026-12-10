@@ -3,52 +3,77 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { exec, agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, props } from "herdr";
+import { exec, agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, props, notify } from "herdr";
 
-import { workerIndex, isHidden, headSuffix, freshPanes, indexSignature } from "./orch.js";
+import { workerIndex, isHidden, headSuffix, freshPanes, indexSignature, validOrchPayload } from "./orch.js";
 
 import { narrow, toggleSidebar, lead, title, RANK, kidStatus, sortOf, SECTION, SECTION_STATUS, duration, icon, sortMenu, statusDot } from "./presentation.js";
 
+const PIN_MIGRATION_ATTEMPTS = 5;
 
 export default class Agents extends View {
+  // Counts applied orch snapshots (shared or own) so an older poll can tell it is stale.
+  snapshotSeq = 0;
+
   init(_props, cx) {
     if (props()?.sortMenu) return;
     this.orch = workerIndex(null);
-    cx.timer.every(5000, cx => this.loadOrch(cx));
+    this.orchError = null;
+    cx.timer.every(5000, cx => { this.loadOrch(cx); this.retryPins(cx); });
     this.loadOrch(cx);
     this.folded = new Set();
     // Each agent's last state and when it changed (ms), kept across restarts.
     this.changed = JSON.parse(localStorage.getItem("changed") ?? "{}");
     this.pendingPins = JSON.parse(localStorage.getItem("pins") ?? "[]");
     if (!this.pendingPins.length) localStorage.removeItem("pins");
+    // Pin migration state per address: in flight, attempts made, succeeded, given up.
     this.migratingPins = new Set();
+    this.pinAttempts = new Map();
+    this.pinDone = new Set();
+    this.pinGaveUp = new Set();
+    this.pinWaiting = new Set();
     cx.timer.every(50000, (cx) => cx.notify());
   }
 
+  // Returns true when `data` is a usable panes payload; the last good index survives otherwise.
   applyOrch(data, cx) {
-    // Both cached snapshots and helper polls must preserve the last good index on failure.
-    if (data === null || typeof data !== "object" || Array.isArray(data) ||
-        "error" in data || !Array.isArray(data.runs) || !Array.isArray(data.terminals)) return;
+    if (!validOrchPayload(data)) return false;
     const index = workerIndex(data);
     const signature = indexSignature(index);
-    if (signature === this.orchSignature) return;
+    if (signature === this.orchSignature) return true;
     this.orch = index;
     this.orchSignature = signature;
     cx.notify();
+    return true;
+  }
+
+  failOrch(message) {
+    this.orchError = { message, at: Date.now() };
   }
 
   loadOrch(cx) {
     const cached = freshPanes(shared('hud.panes.local'));
-    if (cached) { this.applyOrch(cached, cx); return; }
+    if (cached && this.applyOrch(cached, cx)) {
+      this.snapshotSeq++;
+      this.orchError = null;
+      return;
+    }
     if (this.orchLoading) return;
     this.orchLoading = true;
+    const startedAt = this.snapshotSeq;
     cx.spawn(async cx => {
       try {
         const r = await exec("sh", ["-c", 'exec "$HOME/.local/bin/herdr-hud" "$@"', "hud", "panes"], { on: undefined });
-        if (r.code === 0) {
-          this.applyOrch(JSON.parse(r.stdout), cx);
-        }
-      } catch {} finally { this.orchLoading = false; }
+        // A newer snapshot was applied while this poll ran; its result is stale.
+        if (this.snapshotSeq !== startedAt) return;
+        if (r.code !== 0) { this.failOrch(`herdr-hud panes exited with code ${r.code}`); return; }
+        const data = JSON.parse(r.stdout);
+        if (this.applyOrch(data, cx)) { this.snapshotSeq++; this.orchError = null; }
+        else this.failOrch(typeof data?.error === "string" ? data.error : "herdr-hud panes returned an invalid reply");
+      } catch (e) {
+        if (this.snapshotSeq !== startedAt) return;
+        this.failOrch(e instanceof Error ? e.message : String(e));
+      } finally { this.orchLoading = false; }
     });
   }
 
@@ -77,16 +102,46 @@ export default class Agents extends View {
       const terminal = listed.get(address);
       if (!terminal) return true;
       if (terminal.labels?.["herdr.pinned"]) return false;
-      if (!this.migratingPins.has(address)) {
-        this.migratingPins.add(address);
-        run("terminal.pin", { terminal: address, pinned: true });
-      }
+      this.startPin(address);
       return true;
     });
+    for (const address of this.pendingPins) if (!pending.includes(address)) this.forgetPin(address);
     if (pending.length === this.pendingPins.length) return;
     this.pendingPins = pending;
     if (pending.length) localStorage.setItem("pins", JSON.stringify(pending));
     else localStorage.removeItem("pins");
+  }
+
+  forgetPin(address) {
+    this.migratingPins.delete(address);
+    this.pinAttempts.delete(address);
+    this.pinDone.delete(address);
+    this.pinGaveUp.delete(address);
+    this.pinWaiting.delete(address);
+  }
+
+  startPin(address) {
+    if (this.migratingPins.has(address) || this.pinDone.has(address) || this.pinGaveUp.has(address) || this.pinWaiting.has(address)) return;
+    const attempts = (this.pinAttempts.get(address) ?? 0) + 1;
+    this.pinAttempts.set(address, attempts);
+    this.migratingPins.add(address);
+    (async () => run("terminal.pin", { terminal: address, pinned: true }))().then(
+      () => { this.pinDone.add(address); },
+      () => this.pinFailed(address, attempts),
+    ).finally(() => { this.migratingPins.delete(address); });
+  }
+
+  pinFailed(address, attempts) {
+    if (attempts < PIN_MIGRATION_ATTEMPTS) { this.pinWaiting.add(address); return; }
+    this.pinGaveUp.add(address);
+    notify({ title: "Agent list", body: `Could not migrate the pin for ${address}; the old pin is kept.`, level: "warning", timeout: 5000 });
+  }
+
+  // A failed pin is retried on a later tick, not in a render loop.
+  retryPins(cx) {
+    if (!this.pinWaiting.size) return;
+    this.pinWaiting.clear();
+    cx.notify();
   }
 
   since(a) {
