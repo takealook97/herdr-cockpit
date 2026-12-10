@@ -109,3 +109,15 @@ test('view.orchError names the failing remote machine and clears when every poll
   fail = false; h.now = 3000; h.refresh(); await h.tick();
   assert.equal(h.tree.orchError, null);
 });
+
+test('a removed machine no longer reports its old poll error', async () => {
+  const h = setup({ execute: on => on
+    ? Promise.resolve({ code: 0, stdout: '{"error":"cannot read runs","runs":[],"terminals":[]}' })
+    : Promise.resolve(hud()) });
+  await h.tick();
+  assert.equal(h.tree.orchError, 'remote: cannot read runs');
+  h.machineNames = []; h.now = 3000; h.refresh(); await h.tick();
+  assert.equal(h.tree.orchStale, false);
+  assert.ok(!h.tree.orchError);
+  assert.equal(h.tree.staleText(), '');
+});

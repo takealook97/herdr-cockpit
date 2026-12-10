@@ -127,8 +127,10 @@ export default class Hub {
           const tree = plainLayout();
           if (!findNode(tree, 'work-stack') || !findNode(tree, 'hub-grid')) throw new Error('Hub requires the cockpit work-stack layout.');
           const signature = this.gridSignature(), focusedAddress = this.focusedAddress;
-          // A continuation re-reads the grid; one that failed recently waits for a later sync after its cooldown, as sync() does.
-          if (attempted !== null && this.coolingDown(signature)) break;
+          // A grid that failed recently waits out its cooldown, whether a continuation, a sync or a row click on the open hub asks.
+          // Opening a closed hub and hiding are user transitions and still write; the shown child is not in the signature.
+          const rebuild = attempted !== null || (this.active() && !this.opening);
+          if (rebuild && this.coolingDown(signature)) break;
           this.writingSignature = signature; attempted = signature;
           const next = withStackActive(replaceNode(tree, 'hub-grid', gridFor(this.heads, this.zoomed, focusedAddress)), 'work-stack', this.wantChild());
           await setLayout(next);
@@ -152,12 +154,15 @@ export default class Hub {
         const failedSignature = attempted ?? this.gridSignature();
         if (!this.failures.has(failedSignature)) reportError(error);
         this.signature = ''; this.recordFailure(failedSignature);
-        // Only the first write of a closed-to-open transition rolls back; a failed rebuild of an open hub just retries.
-        if (this.opening && this.active()) { setShared('hub.open', false); setShared('report.open', this.reportBeforeOpen); this.zoomed = null; }
-        this.opening = false;
+        this.rollbackOpen();
       }
       finally { this.writing = false; cx.notify(); }
     });
+  }
+  // Only the first write of a closed-to-open transition rolls back; a failed rebuild of an open hub just retries.
+  rollbackOpen() {
+    if (this.opening && this.active()) { setShared('hub.open', false); setShared('report.open', this.reportBeforeOpen); this.zoomed = null; }
+    this.opening = false;
   }
   open(cx, address) {
     if (this.closed) return;

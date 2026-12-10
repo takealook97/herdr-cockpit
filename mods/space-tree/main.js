@@ -70,6 +70,8 @@ export default class SpaceTree extends Plumbing {
     cx.spawn(async cx => {
       try {
         const names = [...new Set([null, ...machines().map(m => m.name), ...spaces().map(s => s.machine ?? null)])];
+        // A machine that left the set must not keep its old error in orchError or the warning.
+        for (const machine of [...this.pollFailures.keys()]) if (!names.includes(machine)) this.pollFailures.delete(machine);
         const results = await Promise.all(names.map(machine => this.pollMachine(cx, machine, token)));
         this.applyOrch(cx, names, results, token);
       } catch (error) {

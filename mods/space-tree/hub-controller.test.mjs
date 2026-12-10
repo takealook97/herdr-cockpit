@@ -492,3 +492,16 @@ test('review: the write continuation after a rebuild skips a grid that is still 
   h.now = 11000; h.view.sync(h.cx); h.tick(500); await h.flush();
   assert.equal(h.writes.length, 4, 'A is rebuilt once its cooldown has passed');
 });
+
+test('review: a direct open respects the cooldown of a grid that just failed', async () => {
+  const h = setup(); await h.flush(); h.view.open(h.cx, 't1'); await h.flush();
+  const notes = () => h.calls.filter(c => c.notify).length;
+  h.failWrite = true;
+  await syncTo(h, 1000, 'A'); h.tick(500); await h.flush();
+  assert.equal(h.writes.length, 2); const noted = notes();
+  h.now = 2000; h.view.open(h.cx, 't1'); await h.flush();
+  assert.equal(h.writes.length, 2, 'A failed 1 s ago and a direct open must wait');
+  assert.equal(notes(), noted);
+  h.now = 11000; h.view.open(h.cx, 't1'); await h.flush();
+  assert.equal(h.writes.length, 3, 'after the cooldown a direct open retries once');
+});
