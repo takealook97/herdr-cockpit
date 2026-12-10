@@ -11,8 +11,9 @@ const input = { tab, panes: ps, fromSpace: "sp1", toSpace: "sp2" };
 
 test("move validation refuses each protected, invalid, or empty source", () => {
   const cases = [
-    [{ orchIndex: orchIndexes({ runs: [{ tab: "tb1", workers: [] }] }) }, /active orch run/],
-    [{ orchIndex: orchIndexes({ runs: [{ tab: "different", workers: [{ terminal: "t1" }] }] }) }, /worker terminals/],
+    [{ orchIndex: orchIndexes({ runs: [{ tab: "different", workers: [{ terminal: "t1" }] }] }) }, /^Workers are running in this tab; move it after they finish\.$/],
+    [{ orchIndex: orchIndexes({ terminals: [{ address: "t2", labels: { "orch.worker": "impl" } }] }) }, /Workers are running/],
+    [{ orchIndex: orchIndexes({ terminals: [{ address: "t1", labels: { "orch.run": "r1" } }] }) }, /Workers are running/],
     [{ panes: [...ps, { tab: "tb1", terminal: null }] }, /mod panes/],
     [{ toSpace: "sp1" }, /already/],
     [{ toSpace: "host/sp2" }, /between machines/],
@@ -166,13 +167,17 @@ test("drag candidates clear on cancel; editing and busy moves cannot start anoth
   }
 });
 
+test("a tab recorded by an active run moves when it holds no worker", () => {
+  assert.deepEqual(canMoveTab({ ...input, orchIndex: orchIndexes({ runs: [{ tab: "tb1", head_terminal: "t1", workers: [] }] }) }), { ok: true });
+});
+
 test("drop on another tab resolves its space and rechecks newly protected orch data", () => {
-  const view = { orchLoaded: true, tabDrag: { id: "tb1", space: "sp1" }, orch: { runs: [{ tab: "tb1" }] } };
+  const view = { orchLoaded: true, tabDrag: { id: "tb1", space: "sp1" }, orch: { runs: [{ workers: [{ terminal: "t1" }] }] } };
   const warnings = [], cx = { notify() {} };
   const api = { spaces: () => [{ id: "sp1", tabs: [tab, sibling] }, { id: "sp2", tabs: [{ id: "other", index: 1 }] }],
     panes: () => ps, warn: message => warnings.push(message) };
   assert.equal(dropTab(view, { kind: "tab", id: "other", space: "sp2" }, cx, api), true);
-  assert.equal(view.tabDrag, null); assert.match(warnings[0], /active orch run/);
+  assert.equal(view.tabDrag, null); assert.match(warnings[0], /Workers are running/);
   assert.equal(dropTab(view, { kind: "space", id: "sp2" }, cx, api), false);
 });
 
@@ -184,7 +189,32 @@ test("dropping on a target tab moves into its space and clears the busy state", 
   assert.equal(view.movingTab, true); assert.equal(view.tabDrag, null);
   h.flush();
   assert.equal(view.movingTab, false);
-  assert.deepEqual(h.calls.at(-1), { command: "tab.rename", args: { id: "new-tab", name: "Custom" } });
+  assert.deepEqual(h.calls.slice(-2), [{ command: "tab.rename", args: { id: "new-tab", name: "Custom" } },
+    { command: "tab.move", args: { id: "new-tab", index: 1 } }]);
+});
+
+test("dropping on a space row appends without a tab.move", () => {
+  const h = harness(), view = { orchLoaded: true, tabDrag: { id: "tb1", space: "sp1" }, orch: {} };
+  const cx = { notify() {}, timer: { after: (_ms, fn) => h.queue.push(() => fn(cx)) } };
+  dropTab(view, { kind: "space", id: "sp2" }, cx, h.api); h.flush();
+  assert.equal(h.calls.filter(c => c.command === "tab.move").length, 0);
+  assert.equal(view.movingTab, false);
+});
+
+test("a failed positioning warns and still completes the move", () => {
+  const h = harness({ fault: command => command === "tab.move" });
+  executeMove({ ...tab, named: true }, ps, "sp2", { ...h.api, index: 1 }); h.flush();
+  assert.deepEqual(h.warnings, ["The tab moved, but could not be placed at the dropped position."]);
+  assert.equal(h.done, 1);
+});
+
+test("pending orch status names the helper error when one is recorded", () => {
+  for (const [orchError, text] of [["helper timed out", "orch status unavailable: helper timed out"],
+    ["", "orch status not loaded yet; try again in a moment"], [undefined, "orch status not loaded yet; try again in a moment"]]) {
+    const h = harness(), view = { orchError, orch: {}, tabDrag: { id: "tb1", space: "sp1" } };
+    dropTab(view, { kind: "space", id: "sp2" }, { notify() {} }, h.api);
+    assert.deepEqual(h.warnings, [text]);
+  }
 });
 
 test("a command exception stops the sequence and clears the busy state", () => {
@@ -214,7 +244,7 @@ test("only valid destinations highlight, and source movability is rechecked on h
     hoverTabTarget(view, valid, cx, h.api); assert.equal(view.tabOver, valid.key);
     hoverTabTarget(view, { ...row, key: "invalid" }, cx, h.api); assert.equal(view.tabOver, null);
   }
-  view.orch = { runs: [{ tab: "tb1" }] };
+  view.orch = { runs: [{ workers: [{ terminal: "t1" }] }] };
   hoverTabTarget(view, valid, cx, h.api); assert.equal(view.tabOver, null);
 });
 
@@ -294,7 +324,6 @@ test("recovery observes a keep that applies before its dispatch throws", () => {
 test('native sibling reorder works offline and for protected sources, while relocation stays guarded', () => {
   const cases = [
     { flags: {} }, { flags: { orchLoaded: true, orchStale: true } },
-    { flags: { orchLoaded: true, orch: { runs: [{ tab: 'tb1' }] } } },
     { flags: { orchLoaded: true, orch: { runs: [{ workers: [{ terminal: 't1' }] }] } } },
     { flags: { orchLoaded: true }, panes: [{ tab: 'tb1', terminal: null }] },
     { flags: { orchLoaded: true }, panes: [] },

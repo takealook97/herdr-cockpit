@@ -34,9 +34,11 @@ const subLabel = (row, t) => {
 export function treeRow(view, row, t) {
   const stop = (_e, cx) => { view.pressed = null; view.over = null; cx.stop_propagation(); };
   const editing = view.editing?.kind === row.kind && view.editing?.id === renameId(row);
-  const tag = row.head && !row.hub && !editing && row.name === "head"
+  const tag = row.head && !row.hub && !editing
     ? headTag(row, t, cx => startRename(view, "pane", row.terminal, row.name, cx)) : null;
-  const name = row.hub ? row.name : tag ?? nameElement(view, row, t);
+  // The default "head" name is replaced by the pill; an alias keeps its text and the pill follows it.
+  const name = row.hub ? row.name : tag && row.name === "head" ? tag : nameElement(view, row, t);
+  const trailingTag = tag && row.name !== "head" ? tag : null;
   const main = h_flex().w_full().min_w(0).items_center().gap(row.kind === "pane" ? 6 : 5)
     .child(div().w(row.kind === "space" && !row.data.parentId ? 3 : 9).h(17).self_start().mt(-4).flex_none()
       .when(Boolean(row.guide), el => el.border_l(1).border_b(1).rounded_bl(6).border_color(t.border)))
@@ -46,6 +48,7 @@ export function treeRow(view, row, t) {
       .child(svg(asset(row.open ? "chevron-down" : "chevron-right")).size(12).text_color(t.dim)) : div().w(12).flex_none())
     .when(row.kind !== "space" || !!row.data.parentId, el => el.child(icon(row, t)))
     .child(row.kind === "pane" ? div().flex_none().min_w(0).max_w_3_5().truncate().text_size(12).text_color(t.foreground).child(name) : row.kind === "space" ? div().flex_1().min_w(0).text_size(12.5).text_color(t.muted ?? t.dim).child(name) : name)
+    .when(Boolean(trailingTag), el => el.child(trailingTag))
     .when(row.kind === "pane", el => el.child(subLabel(row, t)));
   const display = rowDisplay(row);
   if (display.count) main.child(div().text_size(11).text_color(t.dim).child(display.count));
@@ -63,6 +66,7 @@ export function treeRow(view, row, t) {
       .on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); run("space.new", { machine: row.id ?? "" }); }).child("+"));
     if (!connected) main.child(div().size(6).flex_none().rounded(3).bg(t.dim));
   } else if (display.dot) main.child(statusIndicator(row.status ?? "idle", t));
+  const crossSpaceTab = row.kind === "tab" && !!view.tabDrag && view.tabDrag.space !== row.space;
   const el = h_flex().id(row.key).relative().h(row.kind === "space" && !row.data.parentId ? 26 : 24)
     .flex_none().pl(2 + row.depth * 12).pr(6).items_center().rounded(5).text_size(12)
     .text_color(row.kind === "machine" ? t.muted : row.orch && view.orchStale ? t.dim : t.foreground)
@@ -76,8 +80,11 @@ export function treeRow(view, row, t) {
     .when(row.guide === "├", e => e.child(div().absolute().top(0).bottom(0)
       .left(2 + row.depth * 12).border_l(1).border_color(t.border)))
     .child(main)
-    .when(view.tabDrag && view.tabOver === row.key, e => e.child(div().absolute().inset_0()
-      .rounded(5).border_1().border_color(t.accent)));
+    .when(view.tabDrag && view.tabOver === row.key && !crossSpaceTab, e => e.child(div().absolute().inset_0()
+      .rounded(5).border_1().border_color(t.accent)))
+    // A tab from another space lands at this row's position: show an insertion line on the top edge.
+    .when(view.tabDrag && view.tabOver === row.key && crossSpaceTab, e => e.child(div().absolute().left(0).right(0).h(2)
+      .top(0).bg(t.accent)));
   if (row.kind === "machine") el.on_hover((hovered, cx) => {
     const next = hovered ? row.key : view.hoveredMachine === row.key ? null : view.hoveredMachine;
     if (next !== view.hoveredMachine) { view.hoveredMachine = next; cx.notify(); }

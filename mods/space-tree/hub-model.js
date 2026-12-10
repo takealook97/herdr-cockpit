@@ -8,6 +8,9 @@ export function observerFor(info = {}) {
   return null;
 }
 
+// Observers (any string label, including "") and voice terminals never count as Heads.
+export const isObserverInfo = (info = {}) => observerFor(info) !== null || isVoiceTerminal(info);
+
 // The dedicated Claude Code voice terminal is never a Head.
 export const isVoiceTerminal = (info = {}) => Boolean(info?.labels?.['nexus.voice']);
 
@@ -34,6 +37,8 @@ export function mergeHuds(snapshots) {
   const qualify = (machine, address) => !address || !machine || address.includes('/') ? address : `${machine}/${address}`;
   return {
     orch: snapshots.some(({ data }) => data.orch === true),
+    // Per-machine orch availability; the local helper reports under the empty key.
+    orchMachines: snapshots.filter(({ data }) => data.orch === true).map(({ machine }) => machine ?? ''),
     terminals: snapshots.flatMap(({ machine, data }) => (data.terminals ?? [])
       .map(t => ({ ...t, address: qualify(machine, t.address) }))),
     runs: snapshots.flatMap(({ machine, data }) => (data.runs ?? []).map(r => ({ ...r,

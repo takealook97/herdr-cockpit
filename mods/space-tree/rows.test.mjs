@@ -256,13 +256,15 @@ test("HEAD text keeps 4.5:1 contrast on the accent in the bundled themes", () =>
   assert.equal(headTagTextColor("accent", "#14161a"), "#14161a");
 });
 
-test("treeRow swaps the plain name for the tag only on head rows", () => {
+test("treeRow draws the tag on head rows, after an alias, never while editing or on hub rows", () => {
   const row = (extra) => ({ kind: "pane", key: "k", name: "head", terminal: "t", data: {}, depth: 2, ...extra });
   const hasTag = el => { const n = tagCalls.length; treeRow({}, el, {}); return tagCalls.length > n; };
   assert.ok(hasTag(row({ head: true })));
   assert.ok(!hasTag(row({ head: false })));
-  assert.ok(!hasTag(row({ head: true, name: "renamed" })));
+  assert.ok(hasTag(row({ head: true, name: "renamed" })));
   assert.ok(!hasTag(row({ head: true, hub: true })));
+  const editing = { editing: { kind: "pane", id: null } };
+  const n = tagCalls.length; treeRow(editing, row({ head: true }), {}); assert.equal(tagCalls.length, n);
 });
 
 test("model text is accent semibold on head rows and dim on workers", () => {
@@ -412,4 +414,20 @@ test('leaving the tree container clears a pending space press', async () => {
   assert.equal(notifications, 1);
   root.style.on_hover(false, cx);
   assert.equal(notifications, 1);
+});
+
+test("a cross-space tab hover draws a top insertion line; same-space hover keeps the border", () => {
+  const h = host(), t = h.deps.theme();
+  const render = load(new URL("./rows.js", import.meta.url), "treeRow", {
+    ...h.deps, svg: retainedElement, image: retainedElement, nameElement: () => "Name",
+    tabIconColor, machineConnected, rowDisplay,
+  });
+  const row = { key: "tab:x", kind: "tab", id: "x", space: "sp2", status: "idle", data: {}, depth: 1, foldable: true, open: true };
+  const overlays = drag => walk(render({ tabDrag: drag, tabOver: "tab:x" }, row, t)).filter(n => n?.style && "absolute" in n.style);
+  const line = n => n.style.h === 2 && n.style.top === 0 && n.style.bg === t.accent;
+  const border = n => n.style.border_color === t.accent && "inset_0" in n.style;
+  const cross = overlays({ id: "a", space: "sp1" });
+  assert.ok(cross.some(line)); assert.ok(!cross.some(border));
+  const same = overlays({ id: "a", space: "sp2" });
+  assert.ok(same.some(border)); assert.ok(!same.some(line));
 });

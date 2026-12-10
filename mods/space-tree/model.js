@@ -41,6 +41,8 @@ export function assignSectionColors(orderedSpaceIds, stored = {}, palette = SECT
   return colors;
 }
 
+import { isObserverInfo } from "./hub-model.js";
+
 export function orchIndexes(orch = {}) {
   const workers = {}, heads = {}, tabs = {}, workspaces = new Set();
   for (const run of orch.runs ?? []) {
@@ -49,19 +51,41 @@ export function orchIndexes(orch = {}) {
     for (const w of run.workers ?? []) if (w.terminal) workers[w.terminal] = w;
     if (run.tab) tabs[run.tab] = true;
   }
+  const machines = Array.isArray(orch.orchMachines) ? orch.orchMachines.filter(m => typeof m === "string") : null;
   return { workers, heads, tabs, workspaces, enabled: orch.orch === true, lastModel: orch.lastModel ?? {},
+    orchMachines: machines ? new Set(machines) : null,
     terminals: Object.fromEntries((orch.terminals ?? []).map(t => [t.address, t])) };
 }
 
-// Only an active run's head mapping identifies a Head; an installed orch alone does not.
-export const isHeadPane = (pane, orchIndex = {}) => !!orchIndex.heads?.[pane.terminal];
+// Agent programs as the helper reports them ("claude-code" normalizes to "claude").
+export const AGENT_PROGRAMS = new Set(["claude", "codex", "agy"]);
+const programKey = value => typeof value === "string" ? value.toLowerCase().replace(/-code$/, "") : "";
+const terminalMachine = address => typeof address === "string" && address.includes("/")
+  ? address.slice(0, address.lastIndexOf("/")) : "";
+const labelsOf = (pane, orchIndex) => orchIndex.terminals?.[pane.terminal]?.labels ?? {};
+export const orchAvailableFor = (pane, orchIndex = {}) => orchIndex.orchMachines
+  ? orchIndex.orchMachines.has(terminalMachine(pane.terminal)) : orchIndex.enabled === true;
+export function isAgentPane(pane, orchIndex = {}) {
+  if (pane.program?.agent) return true;
+  const info = orchIndex.terminals?.[pane.terminal];
+  return AGENT_PROGRAMS.has(programKey(info?.program));
+}
+export function isWorkerPane(pane, orchIndex = {}) {
+  if (orchIndex.workers?.[pane.terminal]) return true;
+  const labels = labelsOf(pane, orchIndex);
+  return labels["orch.worker"] != null || labels["orch.run"] != null;
+}
+export const isObserverPane = (pane, orchIndex = {}) =>
+  isObserverInfo(orchIndex.terminals?.[pane.terminal] ?? {}) || isObserverInfo(pane);
+// A Head is the session role: an agent on a machine with orch that is neither a worker nor an observer.
+export const isHeadPane = (pane, orchIndex = {}) => !!pane?.terminal && orchAvailableFor(pane, orchIndex)
+  && isAgentPane(pane, orchIndex) && !isWorkerPane(pane, orchIndex) && !isObserverPane(pane, orchIndex);
 const programName = pane => pane.program?.name || pane.app || pane.mod || "Terminal";
 export function paneName(pane, indexInTab = 0, orchIndex = {}, aliases = {}) {
   const alias = aliases[aliasKey("pane", pane.terminal)];
   if (alias) return alias;
   const worker = orchIndex.workers?.[pane.terminal];
   if (worker) return (worker.label || worker.name || "worker").toLowerCase();
-  // Only active runs identify heads; vanilla panes retain program names.
   if (isHeadPane(pane, orchIndex)) return "head";
   return programName(pane).toLowerCase();
 }
@@ -91,9 +115,8 @@ export function canMoveTab({ tab, panes = [], orchIndex = {}, fromSpace, toSpace
   const id = idOf(tab), from = idOf(fromSpace), to = idOf(toSpace);
   const refuse = reason => ({ ok: false, reason });
   if (!id || !from || !to) return refuse("The tab or space is no longer available.");
-  if (orchIndex.tabs?.[id]) return refuse("Tabs hosting an active orch run cannot be moved.");
   const ps = panes.filter(p => p.tab === id);
-  if (ps.some(p => orchIndex.workers?.[p.terminal])) return refuse("Tabs containing orch worker terminals cannot be moved.");
+  if (ps.some(p => p.terminal && isWorkerPane(p, orchIndex))) return refuse("Workers are running in this tab; move it after they finish.");
   if (ps.some(p => !p.terminal)) return refuse("Tabs containing mod panes cannot be moved.");
   if (!ps.length) return refuse("The tab has no terminal panes to move.");
   if (sourceOnly) return { ok: true };
@@ -177,7 +200,7 @@ export function buildTree({ machines = [], spaces = [], panes = [], orch = {}, a
         status: tabStatus(tab), active: !hub?.active && !!tab.active && s.id === activeSpaceId });
       if (!tr.open) return;
       ps.forEach((pane, pi) => emit("pane", pane.pane, depth + 2, { sectionColorKey, sectionDepth,
-        name: paneName(pane, pi, index, aliases), head: isHeadPane(pane, index) && !index.workers[pane.terminal], sub: paneSub(pane, index, pi),
+        name: paneName(pane, pi, index, aliases), head: isHeadPane(pane, index), sub: paneSub(pane, index, pi),
         orch: !!(index.workers[pane.terminal] || index.heads[pane.terminal]),
         data: pane, terminal: pane.terminal, status: pane.status, active: !!pane.focused && s.id === activeSpaceId,
         guide: pi === ps.length - 1 ? "└" : "├" }));
