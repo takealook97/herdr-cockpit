@@ -1,0 +1,319 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+const hudKindMarkerToken = "MARKER-TOKEN-zz91"
+
+func hudKindClaudeHome(t *testing.T, expires int64) string {
+	t.Helper()
+	home := t.TempDir()
+	raw := fmt.Sprintf(`{"claudeAiOauth":{"accessToken":%q,"expiresAt":%d}}`, hudKindMarkerToken, expires)
+	if err := os.WriteFile(filepath.Join(home, ".credentials.json"), []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return home
+}
+
+func hudKindFakeKeychain(t *testing.T) {
+	t.Helper()
+	old := hudClaudeKeychainRead
+	hudClaudeKeychainRead = func(context.Context, string) ([]byte, error) { return nil, errors.New("no item") }
+	t.Cleanup(func() { hudClaudeKeychainRead = old })
+}
+
+func hudKindServer(t *testing.T, h http.HandlerFunc) {
+	t.Helper()
+	srv := httptest.NewServer(h)
+	old := hudClaudeUsageURL
+	hudClaudeUsageURL = srv.URL
+	t.Cleanup(func() { hudClaudeUsageURL = old; srv.Close() })
+}
+
+func TestClaudeFetchErrorKinds(t *testing.T) {
+	future := time.Now().Add(time.Hour).UnixMilli()
+	cases := []struct {
+		name    string
+		expires int64
+		noCreds bool
+		status  int
+		body    string
+		sleep   time.Duration
+		want    string
+	}{
+		{name: "expired", expires: time.Now().Add(-time.Minute).UnixMilli(), want: "expired"},
+		{name: "missing", noCreds: true, want: "login"},
+		{name: "401", status: 401, want: "rejected"},
+		{name: "403", status: 403, want: "rejected"},
+		{name: "429", status: 429, want: "rate_limited"},
+		{name: "500", status: 500, want: "http"},
+		{name: "deadline", status: 200, sleep: 300 * time.Millisecond, want: "timeout"},
+		{name: "invalid json", status: 200, body: "{nope", want: "bad_response"},
+		{name: "no window", status: 200, body: `{"seven_day":null}`, want: "bad_response"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			hudKindFakeKeychain(t)
+			home := t.TempDir()
+			if !tc.noCreds {
+				exp := tc.expires
+				if exp == 0 {
+					exp = future
+				}
+				home = hudKindClaudeHome(t, exp)
+			}
+			done := make(chan struct{})
+			hudKindServer(t, func(w http.ResponseWriter, r *http.Request) {
+				if tc.sleep > 0 {
+					select {
+					case <-time.After(tc.sleep):
+					case <-done:
+					}
+				}
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			})
+			defer close(done)
+			ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+			if tc.sleep == 0 {
+				ctx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
+			}
+			defer cancel()
+			_, err := fetchClaudeUsage(ctx, home)
+			if err == nil {
+				t.Fatal("expected error")
+			}
+			if got := hudErrorKind(err); got != tc.want {
+				t.Fatalf("kind = %q, want %q (err %v)", got, tc.want, err)
+			}
+			if strings.Contains(err.Error(), hudKindMarkerToken) {
+				t.Fatal("error leaks token")
+			}
+		})
+	}
+}
+
+func TestClaudeTransportErrorIsHTTP(t *testing.T) {
+	hudKindFakeKeychain(t)
+	home := hudKindClaudeHome(t, time.Now().Add(time.Hour).UnixMilli())
+	srv := httptest.NewServer(http.NotFoundHandler())
+	srv.Close()
+	old := hudClaudeUsageURL
+	hudClaudeUsageURL = srv.URL
+	defer func() { hudClaudeUsageURL = old }()
+	_, err := fetchClaudeUsage(context.Background(), home)
+	if got := hudErrorKind(err); got != "http" {
+		t.Fatalf("kind = %q", got)
+	}
+}
+
+func TestCodexGeminiParseKinds(t *testing.T) {
+	for _, err := range []error{
+		func() error { _, e := hudParseCodex([]byte("{bad")); return e }(),
+		func() error { _, e := hudParseCodex([]byte(`{}`)); return e }(),
+		func() error { _, e := hudParseGemini([]byte("{bad")); return e }(),
+		func() error { _, e := hudParseGemini([]byte(`{}`)); return e }(),
+	} {
+		if got := hudErrorKind(err); got != "bad_response" {
+			t.Fatalf("kind = %q for %v", got, err)
+		}
+	}
+	if got := hudErrorKind(context.DeadlineExceeded); got != "timeout" {
+		t.Fatalf("deadline kind = %q", got)
+	}
+	if got := hudErrorKind(errors.New("other")); got != "" {
+		t.Fatalf("unclassified kind = %q", got)
+	}
+}
+
+func TestCachedFailureKeepsKindAndSuccessClears(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	a := HUDAccount{Provider: "claude", Home: "/fake/home", ID: "x", Label: "x", Terminals: []string{}}
+	fail := true
+	fetchers := map[string]hudFetchFunc{"claude": func(context.Context, string) (HUDAccount, error) {
+		if fail {
+			return HUDAccount{}, hudKindErr("rejected", "login required")
+		}
+		return HUDAccount{FiveHour: &HUDWindow{Used: 3}}, nil
+	}}
+	got := hudCachedUsage(context.Background(), []HUDAccount{a}, 0, true, fetchers)
+	if got[0].ErrorKind != "rejected" || got[0].Error != "login required" {
+		t.Fatalf("first = %+v", got[0])
+	}
+	got = hudCachedUsage(context.Background(), []HUDAccount{a}, 0, true, fetchers)
+	if !got[0].Stale || got[0].ErrorKind != "rejected" {
+		t.Fatalf("cached failure lost kind: %+v", got[0])
+	}
+	cache := hudReadCache()
+	entry := cache[hudAccountKey(a)]
+	entry.FailAt = time.Now().Add(-time.Hour)
+	cache[hudAccountKey(a)] = entry
+	if err := hudWriteCache(cache); err != nil {
+		t.Fatal(err)
+	}
+	fail = false
+	got = hudCachedUsage(context.Background(), []HUDAccount{a}, 0, true, fetchers)
+	if got[0].ErrorKind != "" || got[0].Error != "" {
+		t.Fatalf("success did not clear: %+v", got[0])
+	}
+}
+
+func hudKindReadEvents(t *testing.T) []string {
+	t.Helper()
+	f, err := os.Open(hudEventsPath())
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	var lines []string
+	s := bufio.NewScanner(f)
+	for s.Scan() {
+		lines = append(lines, s.Text())
+	}
+	return lines
+}
+
+func hudKindEntry(kind string, at time.Time) hudCacheEntry {
+	acct := HUDAccount{Provider: "claude", Home: "/Users/secretperson/.claude-x", Label: "person@example.com", Terminals: []string{}}
+	if kind == "ok" {
+		return hudCacheEntry{Account: acct, FetchedAt: at, StartedAt: at}
+	}
+	acct.Error, acct.ErrorKind = "HTTP 429", kind
+	return hudCacheEntry{Account: acct, Error: "HTTP 429", FailAt: at, StartedAt: at, RetryAt: at.Add(time.Minute), Status: 429}
+}
+
+func TestUsageEventLogTransitions(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	key := "claude|/Users/secretperson/.claude-x"
+	now := time.Now()
+	step := func(kind string) {
+		now = now.Add(time.Second)
+		if err := hudMergeCache(map[string]hudCacheEntry{key: hudKindEntry(kind, now)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	step("ok")
+	if n := len(hudKindReadEvents(t)); n != 0 {
+		t.Fatalf("first ok wrote %d lines", n)
+	}
+	step("rate_limited")
+	step("rate_limited")
+	if n := len(hudKindReadEvents(t)); n != 1 {
+		t.Fatalf("want 1 line, got %d", n)
+	}
+	step("ok")
+	lines := hudKindReadEvents(t)
+	if len(lines) != 2 || !strings.Contains(lines[1], `"kind":"ok"`) || !strings.Contains(lines[0], `"status":429`) {
+		t.Fatalf("lines = %v", lines)
+	}
+	for i := 0; i < 250; i++ {
+		if i%2 == 0 {
+			step("rate_limited")
+		} else {
+			step("ok")
+		}
+	}
+	lines = hudKindReadEvents(t)
+	if len(lines) != 200 || !strings.Contains(lines[199], `"kind":"ok"`) {
+		t.Fatalf("len = %d last = %s", len(lines), lines[len(lines)-1])
+	}
+	raw, _ := os.ReadFile(hudEventsPath())
+	for _, bad := range []string{hudKindMarkerToken, "person@example.com", "secretperson", "/Users/"} {
+		if strings.Contains(string(raw), bad) {
+			t.Fatalf("event log contains %q", bad)
+		}
+	}
+	if !strings.Contains(lines[0], `"account":"`+hudEventAccount(key)+`"`) || len(hudEventAccount(key)) != 8 {
+		t.Fatalf("account hash missing: %s", lines[0])
+	}
+}
+
+func TestCacheWriteFailureWarning(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", root)
+	if err := os.WriteFile(filepath.Join(root, "herdr-hud"), []byte("file, not dir"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	a := HUDAccount{Provider: "claude", Home: "/fake", Terminals: []string{}}
+	fetchers := map[string]hudFetchFunc{"claude": func(context.Context, string) (HUDAccount, error) {
+		return HUDAccount{FiveHour: &HUDWindow{Used: 1}}, nil
+	}}
+	_, warning := hudCachedUsageReport(context.Background(), []HUDAccount{a}, 0, true, fetchers)
+	if !strings.HasPrefix(warning, "cache write failed: ") {
+		t.Fatalf("warning = %q", warning)
+	}
+}
+
+func TestLateFailureDoesNotOverwriteNewerSuccess(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	key := "claude|/fake"
+	t1 := time.Now()
+	t2 := t1.Add(time.Second)
+	good := hudCacheEntry{Account: HUDAccount{FiveHour: &HUDWindow{Used: 42}}, FetchedAt: t2, StartedAt: t2}
+	late := hudCacheEntry{Account: HUDAccount{Error: "HTTP 500", ErrorKind: "http"}, Error: "HTTP 500", FailAt: t2.Add(time.Second), StartedAt: t1}
+	for _, order := range [][]hudCacheEntry{{good, late}, {late, good}} {
+		_ = os.Remove(hudCachePath())
+		for _, e := range order {
+			if err := hudMergeCache(map[string]hudCacheEntry{key: e}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		got := hudReadCache()[key]
+		if got.Error != "" || got.Account.FiveHour == nil || got.Account.FiveHour.Used != 42 {
+			t.Fatalf("got %+v", got)
+		}
+	}
+	_ = os.Remove(hudCachePath())
+	older := hudCacheEntry{Account: HUDAccount{FiveHour: &HUDWindow{Used: 7}}, FetchedAt: t1, StartedAt: t1}
+	for _, e := range []hudCacheEntry{good, older} {
+		if err := hudMergeCache(map[string]hudCacheEntry{key: e}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := hudReadCache()[key]; got.Account.FiveHour.Used != 42 {
+		t.Fatalf("older success overwrote newer: %+v", got)
+	}
+}
+
+func TestMergePrunesOldEntries(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	now := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
+	old := hudNow
+	hudNow = func() time.Time { return now }
+	defer func() { hudNow = old }()
+	ancient := now.Add(-31 * 24 * time.Hour)
+	if err := hudWriteCache(map[string]hudCacheEntry{
+		"old":      {FetchedAt: ancient, FailAt: ancient},
+		"oldnever": {},
+		"recent":   {FetchedAt: ancient, FailAt: now.Add(-time.Hour)},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := hudMergeCache(map[string]hudCacheEntry{"new": {FetchedAt: now, StartedAt: now}}); err != nil {
+		t.Fatal(err)
+	}
+	cache := hudReadCache()
+	if _, ok := cache["old"]; ok {
+		t.Fatal("old entry kept")
+	}
+	if _, ok := cache["oldnever"]; ok {
+		t.Fatal("empty entry kept")
+	}
+	if _, ok := cache["recent"]; !ok {
+		t.Fatal("recent failure pruned")
+	}
+}

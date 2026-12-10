@@ -156,7 +156,7 @@ func fetchCodexUsage(ctx context.Context, home string) (HUDAccount, error) {
 		}
 	}
 	if ctx.Err() != nil {
-		return HUDAccount{}, errors.New("codex usage timed out")
+		return HUDAccount{}, hudKindErr("timeout", "codex usage timed out")
 	}
 	return HUDAccount{}, errors.New("codex app-server stopped without usage")
 }
@@ -189,7 +189,7 @@ func hudParseCodex(raw []byte) (HUDAccount, error) {
 		} `json:"rateLimitResetCredits"`
 	}
 	if json.Unmarshal(raw, &body) != nil {
-		return HUDAccount{}, errors.New("invalid codex usage JSON")
+		return HUDAccount{}, hudKindErr("bad_response", "invalid codex usage JSON")
 	}
 	if body.Allowed != nil && !*body.Allowed {
 		return HUDAccount{}, errors.New("ordinary usage unavailable")
@@ -221,12 +221,24 @@ func hudParseCodex(raw []byte) (HUDAccount, error) {
 		hudSortCoupons(a.Coupons)
 	}
 	if a.FiveHour == nil && a.Weekly == nil && a.Coupons == nil {
-		return a, errors.New("codex usage response has no supported limits")
+		return a, hudKindErr("bad_response", "codex usage response has no supported limits")
 	}
 	return a, nil
 }
 
 const hudClaudeKeychainService = "Claude Code-credentials"
+
+// hudClaudeUsageURL is a test seam; tests point it at a local server.
+var hudClaudeUsageURL = "https://api.anthropic.com/api/oauth/usage?cedar_ember=1&skip_spend=1"
+
+// hudReadKind gives the error_kind of a body read failure: a deadline is a timeout,
+// anything else a bad response.
+func hudReadKind(ctx context.Context) string {
+	if ctx.Err() != nil {
+		return "timeout"
+	}
+	return "bad_response"
+}
 
 var hudClaudeCurrentUser = user.Current
 var hudClaudeSecurityRun = func(ctx context.Context, args ...string) ([]byte, error) {
@@ -286,10 +298,10 @@ func hudParseClaudeCredentials(raw []byte, now time.Time) (string, error) {
 		} `json:"claudeAiOauth"`
 	}
 	if json.Unmarshal(raw, &body) != nil || body.OAuth.Token == "" {
-		return "", errors.New("login required")
+		return "", hudKindErr("login", "login required")
 	}
 	if body.OAuth.Expires > 0 && !now.Before(time.UnixMilli(body.OAuth.Expires)) {
-		return "", errors.New("token expired; open claude to refresh")
+		return "", hudKindErr("expired", "token expired; open claude to refresh")
 	}
 	return body.OAuth.Token, nil
 }
@@ -300,7 +312,7 @@ func fetchClaudeUsage(ctx context.Context, home string) (HUDAccount, error) {
 	if err != nil {
 		return HUDAccount{}, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.anthropic.com/api/oauth/usage?cedar_ember=1&skip_spend=1", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, hudClaudeUsageURL, nil)
 	if err != nil {
 		return HUDAccount{}, errors.New("claude usage request failed")
 	}
@@ -312,21 +324,21 @@ func fetchClaudeUsage(ctx context.Context, home string) (HUDAccount, error) {
 	req.Header.Set("User-Agent", "claude-cli/"+hudClaudeCLIVersion()+" (external, cli)")
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return HUDAccount{}, errors.New("claude usage request failed")
+		return HUDAccount{}, hudKindErr(hudTransportKind(ctx, err), "claude usage request failed")
 	}
 	defer res.Body.Close()
 	if res.StatusCode == 429 {
 		return HUDAccount{}, &hudRateLimitError{RetryAt: hudRetryAt(res.Header.Get("Retry-After"), time.Now())}
 	}
 	if res.StatusCode == 401 || res.StatusCode == 403 {
-		return HUDAccount{}, errors.New("login required")
+		return HUDAccount{}, &hudKindError{Kind: "rejected", Status: res.StatusCode, Msg: "login required"}
 	}
 	if res.StatusCode != 200 {
-		return HUDAccount{}, fmt.Errorf("HTTP %d", res.StatusCode)
+		return HUDAccount{}, &hudKindError{Kind: "http", Status: res.StatusCode, Msg: fmt.Sprintf("HTTP %d", res.StatusCode)}
 	}
 	raw, err := io.ReadAll(io.LimitReader(res.Body, 2<<20))
 	if err != nil {
-		return HUDAccount{}, errors.New("claude usage read failed")
+		return HUDAccount{}, hudKindErr(hudReadKind(ctx), "claude usage read failed")
 	}
 	return hudParseClaude(raw)
 }
@@ -374,7 +386,7 @@ func hudParseClaudeAt(raw []byte, now time.Time) (HUDAccount, error) {
 		} `json:"cedar_ember"`
 	}
 	if json.Unmarshal(raw, &body) != nil {
-		return HUDAccount{}, errors.New("invalid claude usage JSON")
+		return HUDAccount{}, hudKindErr("bad_response", "invalid claude usage JSON")
 	}
 	date := func(s string) string {
 		at, err := time.Parse(time.RFC3339, s)
@@ -424,7 +436,7 @@ func hudParseClaudeAt(raw []byte, now time.Time) (HUDAccount, error) {
 		hudSortCoupons(a.Coupons)
 	}
 	if a.FiveHour == nil && a.Weekly == nil {
-		return a, errors.New("usage response has no supported windows")
+		return a, hudKindErr("bad_response", "usage response has no supported windows")
 	}
 	return a, nil
 }
@@ -453,7 +465,7 @@ func fetchGeminiUsage(ctx context.Context, _ string) (HUDAccount, error) {
 	raw, err := cmd.Output()
 	if err != nil {
 		if ctx.Err() != nil {
-			return HUDAccount{}, errors.New("gemini usage timed out")
+			return HUDAccount{}, hudKindErr("timeout", "gemini usage timed out")
 		}
 		return HUDAccount{}, errors.New("gemini usage command failed")
 	}
@@ -475,7 +487,7 @@ func hudParseGemini(raw []byte) (HUDAccount, error) {
 		} `json:"command"`
 	}
 	if json.Unmarshal(raw, &body) != nil {
-		return HUDAccount{}, errors.New("invalid gemini usage JSON")
+		return HUDAccount{}, hudKindErr("bad_response", "invalid gemini usage JSON")
 	}
 	a := HUDAccount{}
 	for _, group := range body.Command.Data.Groups {
@@ -501,7 +513,7 @@ func hudParseGemini(raw []byte) (HUDAccount, error) {
 		break
 	}
 	if a.FiveHour == nil && a.Weekly == nil {
-		return a, errors.New("gemini usage response has no supported windows")
+		return a, hudKindErr("bad_response", "gemini usage response has no supported windows")
 	}
 	return a, nil
 }

@@ -44,11 +44,13 @@ type HUDAccount struct {
 	CheckedAt time.Time   `json:"checked_at"`
 	Stale     bool        `json:"stale"`
 	Error     string      `json:"error"`
+	ErrorKind string      `json:"error_kind,omitempty"`
 }
 type HUDUsage struct {
 	At       time.Time    `json:"at"`
 	Accounts []HUDAccount `json:"accounts"`
 	Error    string       `json:"error,omitempty"`
+	Warning  string       `json:"warning,omitempty"`
 }
 type hudRegistryWindow struct {
 	Remaining *float64  `json:"remaining,omitempty"`
@@ -377,6 +379,9 @@ type hudCacheEntry struct {
 	RetryAt   time.Time  `json:"retry_at,omitempty"`
 	FailAt    time.Time  `json:"fail_at,omitempty"`
 	Error     string     `json:"error,omitempty"`
+	// StartedAt and Status only travel from a fetch to hudMergeCache.
+	StartedAt time.Time `json:"-"`
+	Status    int       `json:"-"`
 }
 type hudFetchFunc func(context.Context, string) (HUDAccount, error)
 type hudRateLimitError struct{ RetryAt time.Time }
@@ -403,7 +408,7 @@ func hudUsageMode(ctx context.Context, terminals string, specified bool, age tim
 	if _, err := hudFindGemini(); err == nil {
 		accounts = append(accounts, HUDAccount{Provider: "gemini", ID: "agy", Label: hudGeminiLabel(ctx), Selected: selected, Terminals: []string{}})
 	}
-	out.Accounts = hudCachedUsage(ctx, accounts, age, refresh, map[string]hudFetchFunc{"codex": fetchCodexUsage, "claude": fetchClaudeUsage, "gemini": fetchGeminiUsage})
+	out.Accounts, out.Warning = hudCachedUsageReport(ctx, accounts, age, refresh, map[string]hudFetchFunc{"codex": fetchCodexUsage, "claude": fetchClaudeUsage, "gemini": fetchGeminiUsage})
 	return out
 }
 func hudCachePath() string { return filepath.Join(hudCacheDir(), "hud-usage.json") }
@@ -437,11 +442,23 @@ func hudMergeCache(updates map[string]hudCacheEntry) error {
 		return err
 	}
 	defer unlock()
-	cache := hudReadCache()
+	cache := hudPruneCache(hudReadCache(), hudNow())
+	var events []hudUsageEvent
 	for key, entry := range updates {
+		prev, existed := cache[key]
+		if !hudMergeEntry(prev, existed, entry) {
+			continue
+		}
+		if ev := hudUsageEventFor(key, prev, existed, entry); ev != nil {
+			events = append(events, *ev)
+		}
 		cache[key] = entry
 	}
-	return hudWriteCache(cache)
+	if err := hudWriteCache(cache); err != nil {
+		return err
+	}
+	hudAppendUsageEvents(events)
+	return nil
 }
 
 // Discovery metadata is always current; cache entries never retain terminal lists.
@@ -458,6 +475,12 @@ func hudOverlay(cached, identity HUDAccount) HUDAccount {
 	return cached
 }
 func hudCachedUsage(ctx context.Context, accounts []HUDAccount, age time.Duration, refresh bool, fetchers map[string]hudFetchFunc) []HUDAccount {
+	out, _ := hudCachedUsageReport(ctx, accounts, age, refresh, fetchers)
+	return out
+}
+
+// hudCachedUsageReport also returns a warning when the cache could not be saved.
+func hudCachedUsageReport(ctx context.Context, accounts []HUDAccount, age time.Duration, refresh bool, fetchers map[string]hudFetchFunc) ([]HUDAccount, string) {
 	cache := hudReadCache()
 	updates := map[string]hudCacheEntry{}
 	out := make([]HUDAccount, len(accounts))
@@ -490,17 +513,18 @@ func hudCachedUsage(ctx context.Context, accounts []HUDAccount, age time.Duratio
 			if exists && now.Before(entry.RetryAt) {
 				a = hudOverlay(entry.Account, a)
 				a.Stale = true
-				a.Error = "HTTP 429"
+				a.Error, a.ErrorKind = "HTTP 429", "rate_limited"
 				out[i] = a
 				return
 			}
 			if exists && !entry.FetchedAt.IsZero() && now.Sub(entry.FetchedAt) >= 0 && (now.Sub(entry.FetchedAt) < floor || !refresh && now.Sub(entry.FetchedAt) < maxAge) {
 				a = hudOverlay(entry.Account, a)
 				a.Stale = false
-				a.Error = ""
+				a.Error, a.ErrorKind = "", ""
 				out[i] = a
 				return
 			}
+			startedAt := time.Now()
 			fetch, ok := fetchers[a.Provider]
 			var value HUDAccount
 			var err error
@@ -515,10 +539,12 @@ func hudCachedUsage(ctx context.Context, accounts []HUDAccount, age time.Duratio
 				}
 				a.Stale = true
 				a.Error = hudSafeError(err)
+				a.ErrorKind = hudErrorKind(err)
 				entry.Account = a
 				entry.Account.Terminals = []string{}
 				entry.Error = a.Error
 				entry.RetryAt = time.Time{}
+				entry.StartedAt, entry.Status = startedAt, hudErrorStatus(err)
 				var rate *hudRateLimitError
 				if errors.As(err, &rate) {
 					entry.FailAt = time.Time{}
@@ -538,18 +564,20 @@ func hudCachedUsage(ctx context.Context, accounts []HUDAccount, age time.Duratio
 			a = hudOverlay(value, a)
 			a.CheckedAt = time.Now()
 			a.Stale = false
-			a.Error = ""
+			a.Error, a.ErrorKind = "", ""
 			out[i] = a
 			stored := a
 			stored.Terminals = []string{}
 			mu.Lock()
-			updates[key] = hudCacheEntry{Account: stored, FetchedAt: a.CheckedAt}
+			updates[key] = hudCacheEntry{Account: stored, FetchedAt: a.CheckedAt, StartedAt: startedAt}
 			mu.Unlock()
 		}(i, a)
 	}
 	wg.Wait()
-	_ = hudMergeCache(updates)
-	return out
+	if err := hudMergeCache(updates); err != nil {
+		return out, "cache write failed: " + err.Error()
+	}
+	return out, ""
 }
 func hudSafeError(err error) string {
 	// Do not copy provider response bodies, credentials or account identifiers into
