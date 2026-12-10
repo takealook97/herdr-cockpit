@@ -428,8 +428,51 @@ func TestCodexMalformedThenEOFIsBadResponse(t *testing.T) {
 		t.Fatalf("kind = %q err = %v", kind, err)
 	}
 	_, err = hudCodexReadReply(context.Background(), strings.NewReader(""))
-	if kind := hudErrorKind(err); kind != "" {
+	if kind := hudErrorKind(err); kind != "bad_response" {
 		t.Fatalf("empty stream kind = %q", kind)
+	}
+}
+
+func TestCodexUntypedFailureKinds(t *testing.T) {
+	rpc := `{"id":2,"error":{"code":-32600,"message":"nope"}}` + "\n"
+	for _, tc := range []struct{ name, in, kind, text string }{
+		{"rpc error", rpc, "http", "codex app-server RPC error"},
+		{"clean eof", "", "bad_response", "codex app-server stopped without usage"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := hudCodexReadReply(context.Background(), strings.NewReader(tc.in))
+			if kind := hudErrorKind(err); kind != tc.kind {
+				t.Fatalf("kind = %q err = %v", kind, err)
+			}
+			if err.Error() != tc.text {
+				t.Fatalf("text = %q", err.Error())
+			}
+		})
+	}
+}
+
+func TestCodexLaunchFailureKinds(t *testing.T) {
+	bad := filepath.Join(t.TempDir(), "codex")
+	if err := os.WriteFile(bad, []byte("#!/nonexistent/interp\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		lookup func() (string, error)
+		text   string
+	}{
+		{"missing binary", func() (string, error) { return "", errors.New("codex binary not found") }, "codex binary not found"},
+		{"start failure", func() (string, error) { return bad, nil }, "codex app-server failed to start"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prev := hudCodexLookup
+			hudCodexLookup = tc.lookup
+			t.Cleanup(func() { hudCodexLookup = prev })
+			_, err := fetchCodexUsage(context.Background(), t.TempDir())
+			if err == nil || hudErrorKind(err) != "login" || err.Error() != tc.text {
+				t.Fatalf("kind = %q err = %v", hudErrorKind(err), err)
+			}
+		})
 	}
 }
 

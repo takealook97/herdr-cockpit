@@ -88,6 +88,10 @@ func hudProviderEnv(home string) []string {
 	}
 	return append(env, "CODEX_HOME="+home)
 }
+
+// hudCodexLookup is the binary resolver; tests replace it.
+var hudCodexLookup = hudCodexBinary
+
 func hudCodexBinary() (string, error) {
 	if path, err := exec.LookPath("codex"); err == nil {
 		return path, nil
@@ -103,9 +107,9 @@ func hudCodexBinary() (string, error) {
 func fetchCodexUsage(ctx context.Context, home string) (HUDAccount, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	path, err := hudCodexBinary()
+	path, err := hudCodexLookup()
 	if err != nil {
-		return HUDAccount{}, err
+		return HUDAccount{}, hudKindErr("login", err.Error())
 	}
 	cmd := exec.CommandContext(ctx, path, "app-server", "-c", "cli_auth_credentials_store=file")
 	cmd.Env = hudProviderEnv(home)
@@ -120,7 +124,7 @@ func fetchCodexUsage(ctx context.Context, home string) (HUDAccount, error) {
 	}
 	if err = cmd.Start(); err != nil {
 		stdin.Close()
-		return HUDAccount{}, errors.New("codex app-server failed to start")
+		return HUDAccount{}, hudKindErr("login", "codex app-server failed to start")
 	}
 	defer func() { stdin.Close(); _ = cmd.Process.Kill(); _ = cmd.Wait() }()
 	// A descendant retaining stdout must not keep a HUD invocation alive beyond
@@ -157,7 +161,7 @@ func hudCodexReadReply(ctx context.Context, stdout io.Reader) (HUDAccount, error
 			continue
 		}
 		if len(response.Error) > 0 && string(response.Error) != "null" {
-			return HUDAccount{}, errors.New("codex app-server RPC error")
+			return HUDAccount{}, hudKindErr("http", "codex app-server RPC error")
 		}
 		if response.ID == 2 {
 			return hudParseCodex(response.Result)
@@ -169,7 +173,7 @@ func hudCodexReadReply(ctx context.Context, stdout io.Reader) (HUDAccount, error
 	if scanner.Err() != nil || malformed {
 		return HUDAccount{}, hudKindErr("bad_response", "invalid codex app-server output")
 	}
-	return HUDAccount{}, errors.New("codex app-server stopped without usage")
+	return HUDAccount{}, hudKindErr("bad_response", "codex app-server stopped without usage")
 }
 func hudUnixDate(seconds int64) string {
 	if seconds <= 0 {
