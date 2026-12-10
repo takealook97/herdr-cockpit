@@ -127,6 +127,8 @@ export default class Hub {
           const tree = plainLayout();
           if (!findNode(tree, 'work-stack') || !findNode(tree, 'hub-grid')) throw new Error('Hub requires the cockpit work-stack layout.');
           const signature = this.gridSignature(), focusedAddress = this.focusedAddress;
+          // A continuation re-reads the grid; one that failed recently waits for a later sync after its cooldown, as sync() does.
+          if (attempted !== null && this.coolingDown(signature)) break;
           this.writingSignature = signature; attempted = signature;
           const next = withStackActive(replaceNode(tree, 'hub-grid', gridFor(this.heads, this.zoomed, focusedAddress)), 'work-stack', this.wantChild());
           await setLayout(next);

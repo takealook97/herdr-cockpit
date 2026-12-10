@@ -86,3 +86,17 @@ test('review: malformed machine list retains previous valid list', async () => {
   assert.deepEqual(h.view.machines, [{name: 'old'}]);
   assert.ok(h.view.machinesError);
 });
+
+test('an unsure path is listed top-level, not nested by its cached repo, and keeps its branch', async () => {
+  const main = JSON.stringify([null, '/r/a']), wt = JSON.stringify([null, '/r/wt']);
+  const h = setup({ exec: gitExec({ common: { code: 128, stdout: '', stderr: 'fatal' } }),
+    spaces: [{ id: 's1', folder: '/r/a', tabs: [] }, { id: 's2', folder: '/r/wt', tabs: [] }] });
+  h.view.git[main] = { name: 'a', branch: 'main', repo: JSON.stringify([null, '/r/a/.git']), linked: false };
+  h.view.git[wt] = { name: 'a', branch: 'feat', repo: JSON.stringify([null, '/r/a/.git']), linked: true };
+  assert.equal(h.view.ordered().find(r => r.w.id === 's2').tree, '└─');
+  await h.view.check(wt, h.cx);
+  assert.ok(h.view.unsure.has(wt));
+  const rows = h.view.ordered();
+  assert.deepEqual(rows.map(r => [r.w.id, r.tree]), [['s1', null], ['s2', null]]);
+  assert.equal(rows[1].g.branch, 'feat');
+});

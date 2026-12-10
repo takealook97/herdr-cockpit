@@ -477,3 +477,18 @@ test('review: failure history inside the cooldown survives more than eight grids
   assert.equal(h.writes.length, writes, 'grid0 failed at 0 ms and is retried only after 10 s');
   assert.equal(notes(), noted);
 });
+
+test('review: the write continuation after a rebuild skips a grid that is still cooling down', async () => {
+  const h = setup(); await h.flush(); h.view.open(h.cx); await h.flush();
+  h.failWrite = true;
+  await syncTo(h, 1000, 'A'); h.tick(500); await h.flush();
+  h.failWrite = false;
+  let release; h.waitWrite = new Promise(r => { release = r; });
+  await syncTo(h, 2000, 'B'); h.tick(500); await Promise.resolve();
+  assert.equal(h.view.writing, true);
+  h.now = 2750; renameTab(h, 'A'); h.view.sync(h.cx); h.view.apply(h.cx);
+  release(); await h.flush();
+  assert.equal(h.writes.length, 3, 'A failed 1.75 s ago and must not be written by the continuation');
+  h.now = 11000; h.view.sync(h.cx); h.tick(500); await h.flush();
+  assert.equal(h.writes.length, 4, 'A is rebuilt once its cooldown has passed');
+});

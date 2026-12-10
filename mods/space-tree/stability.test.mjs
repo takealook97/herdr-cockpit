@@ -98,3 +98,14 @@ test('review: removed machines do not leak lastModel entries', async () => {
   assert.equal(h.tree.hub.snapshots.has('remote'), false);
   assert.equal(h.tree.lastModel['remote/t1'], undefined);
 });
+
+test('view.orchError names the failing remote machine and clears when every poll succeeds', async () => {
+  let fail = true;
+  const h = setup({ execute: on => on && fail
+    ? Promise.resolve({ code: 0, stdout: '{"error":"cannot read runs","runs":[],"terminals":[]}' })
+    : Promise.resolve(hud()) });
+  await h.tick();
+  assert.equal(h.tree.orchError, 'remote: cannot read runs');
+  fail = false; h.now = 3000; h.refresh(); await h.tick();
+  assert.equal(h.tree.orchError, null);
+});

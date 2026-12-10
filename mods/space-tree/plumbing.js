@@ -262,18 +262,20 @@ export default class Spaces extends View {
     const sp = spaces(), ps = panes();
     const ready = (w) => this.shown.has(w.id) || where(w, ps) in this.git || Date.now() - (this.born[w.id] ??= Date.now()) > 1500;
     for (const w of sp) if (!this.shown.has(w.id) && ready(w)) this.shown.add(w.id);
-    const list = sp.map((w, i) => ({ w, i, g: this.git[where(w, ps)] ?? null })).filter((r) => this.shown.has(r.w.id));
-    const mains = new Set(list.filter((r) => r.g && !r.g.linked).map((r) => r.g.repo));
-    const nested = (r) => r.g?.linked && mains.has(r.g.repo);
+    // An unsure path keeps its cached text but its cached repo is not trusted for grouping.
+    const list = sp.map((w, i) => { const k = where(w, ps), g = this.git[k] ?? null; return { w, i, g, sure: g && !this.unsure.has(k) }; })
+      .filter((r) => this.shown.has(r.w.id));
+    const mains = new Set(list.filter((r) => r.sure && !r.g.linked).map((r) => r.g.repo));
+    const nested = (r) => r.sure && r.g.linked && mains.has(r.g.repo);
     const out = [];
     const placed = new Set(); // repos whose worktrees are listed (under the first of its spaces)
     for (const r of list) {
       if (nested(r)) continue;
-      out.push({ ...r, tree: null });
-      if (!r.g || r.g.linked || placed.has(r.g.repo)) continue;
+      out.push({ w: r.w, i: r.i, g: r.g, tree: null });
+      if (!r.sure || r.g.linked || placed.has(r.g.repo)) continue;
       placed.add(r.g.repo);
       const kids = list.filter((k) => nested(k) && k.g.repo === r.g.repo);
-      kids.forEach((k, n) => out.push({ ...k, tree: n === kids.length - 1 ? "└─" : "├─" }));
+      kids.forEach((k, n) => out.push({ w: k.w, i: k.i, g: k.g, tree: n === kids.length - 1 ? "└─" : "├─" }));
     }
     return out;
   }

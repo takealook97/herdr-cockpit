@@ -19,6 +19,9 @@ const formatAge = ms => {
 };
 const HUD = ["-c", 'exec "$HOME/.local/bin/herdr-hud" "$@"', "hud"];
 
+// The local helper's error keeps its own text; a remote one is prefixed with its machine.
+const orchErrorText = (machine, reason) => machine == null ? reason : `${machine}: ${reason}`;
+
 export default class SpaceTree extends Plumbing {
   init(p, cx) {
     this.handle = cx.focus_handle();
@@ -127,14 +130,15 @@ export default class SpaceTree extends Plumbing {
     this.hub.snapshots.set(machine, { machine, data });
     this.pollFailures.delete(machine);
     this.lastSuccess.set(machine, at);
+    const left = [...this.pollFailures].pop();
+    this.orchError = left ? orchErrorText(...left) : null;
     if (machine != null) return;
-    this.orchError = null;
     setShared("hud.panes.local", { ...data, at });
   }
 
   recordFailure(machine, reason) {
     this.pollFailures.set(machine, reason);
-    if (machine == null) this.orchError = reason;
+    this.orchError = orchErrorText(machine, reason);
   }
 
   // Warning text: each failing machine's cause and the age of its last good data.
