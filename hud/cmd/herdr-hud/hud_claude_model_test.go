@@ -433,6 +433,7 @@ func TestHUDClaudeMetadataBounds(t *testing.T) {
 
 func TestHUDClaudeResolverFallbackIntegration(t *testing.T) {
 	resetHUDCatalog(t)
+	relaxHUDClaudeBudgets(t)
 	home, cwd, bin := t.TempDir(), t.TempDir(), t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
@@ -471,6 +472,7 @@ func TestHUDClaudeResolverFallbackIntegration(t *testing.T) {
 
 func TestHUDClaudeCatalogAliases(t *testing.T) {
 	resetHUDCatalog(t)
+	relaxHUDClaudeBudgets(t)
 	bin := t.TempDir()
 	t.Setenv("PATH", bin)
 	script := `#!/bin/sh
@@ -807,4 +809,12 @@ func TestHUDClaudeBannerParentDeadline(t *testing.T) {
 	if m, e := hudClaudeStartupBanner(context.Background(), 456, "deadline"); m != "opus-5.5" || e != "high" {
 		t.Fatalf("healthy poll: %q/%q", m, e)
 	}
+}
+
+// relaxHUDClaudeBudgets widens the catalog and resolve budgets under parallel test load.
+func relaxHUDClaudeBudgets(t *testing.T) {
+	t.Helper()
+	oldCatalog, oldResolve := hudCatalogTimeout, hudClaudeResolveBudget
+	hudCatalogTimeout, hudClaudeResolveBudget = time.Minute, time.Minute
+	t.Cleanup(func() { hudCatalogTimeout, hudClaudeResolveBudget = oldCatalog, oldResolve })
 }

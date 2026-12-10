@@ -66,11 +66,11 @@ export default class SpaceTree extends Plumbing {
 
   refreshOrch(cx) {
     const token = this.pollGate.begin();
-    if (!token) return;
+    // Retire left machines even while the gate is held by an earlier batch.
+    if (!token) { this.trySyncMachines(); return; }
     cx.spawn(async cx => {
       try {
-        const names = this.machineNames();
-        this.pruneRetired(names);
+        const names = this.syncMachines();
         const results = await Promise.all(names.map(machine => this.pollMachine(cx, machine, token)));
         this.applyOrch(cx, names, results, token);
       } catch (error) {
@@ -89,20 +89,38 @@ export default class SpaceTree extends Plumbing {
     return [...new Set([null, ...machines().map(m => m.name), ...spaces().map(s => s.machine ?? null)])];
   }
 
-  // A machine that left the set must not keep its old error in orchError or the warning.
-  pruneRetired(names) {
+  // Track a generation per machine that grows each time it enters the set, and
+  // drop retired machines' failures, snapshots, warning and orchError at once.
+  syncMachines() {
+    const names = this.machineNames();
+    this.machineGen ??= new Map();
+    this.machineGenNext ??= 0;
+    for (const machine of [...this.machineGen.keys()]) if (!names.includes(machine)) this.machineGen.delete(machine);
+    for (const machine of names) if (!this.machineGen.has(machine)) this.machineGen.set(machine, ++this.machineGenNext);
     let pruned = false;
     for (const machine of [...this.pollFailures.keys()]) if (!names.includes(machine)) { this.pollFailures.delete(machine); pruned = true; }
     if (pruned) this.refreshOrchError();
+    const snapshots = this.hub?.snapshots;
+    if (snapshots) for (const machine of [...snapshots.keys()]) if (!names.includes(machine)) snapshots.delete(machine);
+    return names;
   }
 
-  // A result for a machine no longer in the current set is dropped on completion.
-  isRetired(machine) {
-    return !this.machineNames().includes(machine);
+  // A machine list failure here is reported by the next poll batch instead.
+  trySyncMachines() {
+    try { this.syncMachines(); } catch {}
+  }
+
+  // A result is dropped unless its machine is still present with the attempt's generation.
+  isRetired(machine, generation) {
+    this.syncMachines();
+    return this.machineGen.get(machine) !== generation;
   }
 
   async pollMachine(cx, machine, token) {
     const previous = this.hudInflight.get(machine), startedAt = Date.now();
+    this.machineGen ??= new Map();
+    if (!this.machineGen.has(machine)) this.syncMachines();
+    const generation = this.machineGen.get(machine);
     // The host cannot cancel exec, so a timed-out poll keeps its guard; keep its cause too.
     if (previous) {
       if (!this.pollFailures.has(machine)) this.pollFailures.set(machine, "previous poll still running");
@@ -134,12 +152,12 @@ export default class SpaceTree extends Plumbing {
         info.programKey = !reported || reported === key?.replace(/-code$/, "") ? key : info.program;
         info.at = at;
       }
-      if (this.isRetired(machine)) return null;
+      if (this.isRetired(machine, generation)) return null;
       if (this.pollGate.isCurrent(token)) this.recordSuccess(machine, data, at);
       return true;
     } catch (error) {
       if (!pending) release();
-      if (this.isRetired(machine)) return null;
+      if (this.isRetired(machine, generation)) return null;
       if (this.pollGate.isCurrent(token)) this.recordFailure(machine, pollFailureReason(error));
       return false;
     }
@@ -167,6 +185,7 @@ export default class SpaceTree extends Plumbing {
 
   // Warning text: each failing machine's cause and the age of its last good data.
   staleText() {
+    this.trySyncMachines();
     const now = Date.now();
     const lines = [...this.pollFailures].map(([machine, reason]) => {
       const at = this.lastSuccess.get(machine);
@@ -189,11 +208,9 @@ export default class SpaceTree extends Plumbing {
   applyOrch(cx, polledNames, polledResults, token) {
     if (!this.pollGate.isCurrent(token)) return;
     // Retired machines (result null, or no longer in the set) take no part in the outcome.
-    const current = this.machineNames();
+    const current = this.syncMachines();
     const kept = polledNames.map((m, i) => [m, polledResults[i]]).filter(([m, r]) => r !== null && current.includes(m));
     const names = kept.map(([m]) => m), results = kept.map(([, r]) => r);
-    this.pruneRetired(current);
-    for (const machine of [...this.hub.snapshots.keys()]) if (!current.includes(machine)) this.hub.snapshots.delete(machine);
     const data = mergeHuds([...this.hub.snapshots.values()]);
     for (const info of data.runs.flatMap(run => run.workers ?? [])) {
       if (info.terminal && info.model && (!this.lastModel[info.terminal]?.model || this.lastModel[info.terminal].programKey !== info.programKey))

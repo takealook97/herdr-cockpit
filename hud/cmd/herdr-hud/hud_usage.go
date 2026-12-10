@@ -519,32 +519,15 @@ func hudCachedUsageReport(ctx context.Context, accounts []HUDAccount, age time.D
 			mu.Unlock()
 			now := time.Now()
 			floor := hudUsageFloor(a.Provider)
-			maxAge := age
-			if maxAge < floor {
-				maxAge = floor
-			}
-			failureAge := maxAge / 2
-			if failureAge < time.Minute {
-				failureAge = time.Minute
-			}
-			if exists && !entry.FailAt.IsZero() && now.Sub(entry.FailAt) < failureAge {
-				a = hudOverlay(entry.Account, a)
-				a.Stale, a.Error = true, entry.Error
-				out[i] = a
-				return
-			}
-			if exists && now.Before(entry.RetryAt) {
-				a = hudOverlay(entry.Account, a)
-				a.Stale = true
-				a.Error, a.ErrorKind = "HTTP 429", "rate_limited"
-				out[i] = a
-				return
+			maxAge, failureAge := hudUsageAges(a.Provider, age)
+			if exists {
+				if reply, holding := hudReplyFromEntry(entry, a, now, failureAge); holding {
+					out[i] = reply
+					return
+				}
 			}
 			if exists && !entry.FetchedAt.IsZero() && now.Sub(entry.FetchedAt) >= 0 && (now.Sub(entry.FetchedAt) < floor || !refresh && now.Sub(entry.FetchedAt) < maxAge) {
-				a = hudOverlay(entry.Account, a)
-				a.Stale = false
-				a.Error, a.ErrorKind = "", ""
-				out[i] = a
+				out[i], _ = hudReplyFromEntry(entry, a, now, failureAge)
 				return
 			}
 			startedAt := time.Now()
@@ -605,13 +588,46 @@ func hudCachedUsageReport(ctx context.Context, accounts []HUDAccount, age time.D
 	if err != nil {
 		return out, "cache write failed: " + err.Error()
 	}
-	return hudRepliesFromCache(accounts, out, merged), ""
+	return hudRepliesFromCache(accounts, out, merged, age, time.Now()), ""
+}
+
+// hudUsageAges returns the cache age limit and the failure hold for a provider.
+func hudUsageAges(provider string, age time.Duration) (maxAge, failureAge time.Duration) {
+	maxAge = age
+	if floor := hudUsageFloor(provider); maxAge < floor {
+		maxAge = floor
+	}
+	failureAge = maxAge / 2
+	if failureAge < time.Minute {
+		failureAge = time.Minute
+	}
+	return maxAge, failureAge
+}
+
+// hudReplyFromEntry turns a stored cache entry into the reply for a at now.
+// holding reports whether a recent failure or an active 429 still applies;
+// otherwise the reply carries the stored windows with no error.
+func hudReplyFromEntry(entry hudCacheEntry, a HUDAccount, now time.Time, failureAge time.Duration) (reply HUDAccount, holding bool) {
+	r := hudOverlay(entry.Account, a)
+	switch {
+	case !entry.FailAt.IsZero() && now.Sub(entry.FailAt) < failureAge:
+		r.Stale, r.Error = true, entry.Error
+		return r, true
+	case now.Before(entry.RetryAt):
+		r.Stale = true
+		r.Error, r.ErrorKind = "HTTP 429", "rate_limited"
+		return r, true
+	}
+	r.Stale = false
+	r.Error, r.ErrorKind = "", ""
+	return r, false
 }
 
 // hudRepliesFromCache rebuilds every account's reply in the batch, fetched or
-// cache hit, from its merged cache entry, so a newer stored rejection wins.
+// cache hit, from its merged cache entry with hudReplyFromEntry, so a newer
+// stored rejection wins and unchanged accounts reply as a cache hit would.
 // Accounts without a merged entry keep this poll's own result.
-func hudRepliesFromCache(accounts, out []HUDAccount, merged map[string]hudCacheEntry) []HUDAccount {
+func hudRepliesFromCache(accounts, out []HUDAccount, merged map[string]hudCacheEntry, age time.Duration, now time.Time) []HUDAccount {
 	replies := make([]HUDAccount, len(out))
 	copy(replies, out)
 	for i, a := range accounts {
@@ -619,13 +635,8 @@ func hudRepliesFromCache(accounts, out []HUDAccount, merged map[string]hudCacheE
 		if !ok {
 			continue
 		}
-		r := hudOverlay(entry.Account, a)
-		r.Error = entry.Error
-		r.Stale = entry.Error != ""
-		if r.Error == "" {
-			r.ErrorKind = ""
-		}
-		replies[i] = r
+		_, failureAge := hudUsageAges(a.Provider, age)
+		replies[i], _ = hudReplyFromEntry(entry, a, now, failureAge)
 	}
 	return replies
 }

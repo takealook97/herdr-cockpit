@@ -353,9 +353,12 @@ func hudPanes(ctx context.Context) HUDPanes {
 	return out
 }
 
+// hudClaudeResolveBudget bounds one Claude model resolve pass; tests may widen it.
+var hudClaudeResolveBudget = 2 * time.Second
+
 // Resolve live Claude sessions concurrently with a shared deadline and a fixed fanout.
 func hudResolveClaudeModels(ctx context.Context, out *HUDPanes) {
-	hudResolveClaudeModelsWithin(ctx, out, 2*time.Second)
+	hudResolveClaudeModelsWithin(ctx, out, hudClaudeResolveBudget)
 }
 
 func hudResolveClaudeModelsWithin(ctx context.Context, out *HUDPanes, timeout time.Duration) {

@@ -19,6 +19,7 @@ function validate(view, source, row, api, spaces = api.spaces()) {
   if (!target || (row.kind === "tab" && !indexed(target.tabs?.find(t => t.id === row.id)))) return unavailable;
   if (row.kind === "tab" && target.id === from.id && row.id !== source.id) return { ok: true };
   if (orchPending(view)) {
+    view.trySyncMachines?.();
     const error = typeof view.orchError === "string" && view.orchError ? view.orchError : null;
     return { ok: false, reason: error ? `orch status unavailable: ${error}` : orchWarning };
   }
