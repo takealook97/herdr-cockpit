@@ -26,6 +26,13 @@ function setup(options = {}) {
   return h;
 }
 
+// The warning text, the header flag and hub.stale always agree.
+function assertStaleAgrees(h, label) {
+  const stale = h.tree.staleText() !== '';
+  assert.equal(h.tree.orchStale, stale, `${label ?? ''} orchStale vs staleText`);
+  assert.equal(h.shared.get('hub.stale'), stale, `${label ?? ''} hub.stale vs staleText`);
+}
+
 test('a timed-out poll reports the timeout on the following ticks, not "previous poll still running"', async () => {
   const h = setup({ execute: on => on ? new Promise(() => {}) : Promise.resolve(hud()) });
   await h.tick();
@@ -41,6 +48,7 @@ test('the tree warning shows the cause and the age of the last good data', async
   h.now = 1000; await h.tick();
   fail = true; h.now = 1000 + 3 * 60000; h.refresh(); await h.tick();
   assert.equal(h.tree.staleText(), 'remote: offline · last update 3m ago');
+  assertStaleAgrees(h);
   assert.ok(h.tree.hub.snapshots.has('remote'), 'old snapshot stays');
 });
 
@@ -120,6 +128,7 @@ test('a removed machine no longer reports its old poll error', async () => {
   assert.equal(h.tree.orchStale, false);
   assert.ok(!h.tree.orchError);
   assert.equal(h.tree.staleText(), '');
+  assertStaleAgrees(h);
 });
 
 test('pruning a retired machine recomputes orchError even while every remaining poll is in flight', async () => {
@@ -135,6 +144,7 @@ test('pruning a retired machine recomputes orchError even while every remaining 
   assert.doesNotMatch(h.tree.orchError ?? '', /remote/);
   assert.match(h.tree.orchError, /timed out/);
   assert.doesNotMatch(h.tree.staleText(), /remote/);
+  assertStaleAgrees(h);
 });
 
 test('a poll that finishes after its machine was removed publishes nothing', async () => {
@@ -154,6 +164,31 @@ test('a poll that finishes after its machine was removed publishes nothing', asy
     assert.equal(h.tree.hub.snapshots.has('remote'), false, outcome);
     assert.doesNotMatch(h.tree.staleText(), /remote/, outcome);
     assert.equal(h.tree.orchStale, false, outcome);
+    assertStaleAgrees(h, outcome);
     assert.equal(h.tree.lastModel['remote/r1'], undefined, outcome);
   }
+});
+
+test('a remote failure marks both stale flags while the local poll is still pending', async () => {
+  const h = setup({ execute: on => on ? Promise.reject(new Error('offline')) : new Promise(() => {}) });
+  await settle();
+  assert.match(h.tree.staleText(), /remote: offline/);
+  assert.equal(h.tree.orchStale, true);
+  assert.equal(h.shared.get('hub.stale'), true);
+  assertStaleAgrees(h);
+});
+
+test('a remote recovery clears both stale flags while the local poll is still pending', async () => {
+  let recovered = false;
+  const h = setup({ execute: on => on
+    ? (recovered ? Promise.resolve(hud()) : Promise.reject(new Error('offline')))
+    : (recovered ? new Promise(() => {}) : Promise.resolve(hud())) });
+  await h.tick();
+  assert.equal(h.tree.orchStale, true);
+  assertStaleAgrees(h, 'after failure');
+  recovered = true; h.now = 3000; h.refresh(); await settle();
+  assert.equal(h.tree.staleText(), '');
+  assert.equal(h.tree.orchStale, false);
+  assert.equal(h.shared.get('hub.stale'), false);
+  assertStaleAgrees(h, 'after recovery');
 });

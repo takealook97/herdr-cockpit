@@ -38,6 +38,7 @@ export default class SpaceTree extends Plumbing {
     this.lastSuccess = new Map();
     this.orchError = null;
     this.orchStale = false;
+    this.batchError = null;
     this.orchLoaded = false;
     this.highlight = null;
     this.hub = new Hub();
@@ -77,8 +78,8 @@ export default class SpaceTree extends Plumbing {
         this.applyOrch(cx, names, results, token, generations);
       } catch (error) {
         if (this.pollGate.isCurrent(token)) {
-          this.orchStale = true;
-          try { setShared("hub.stale", true); setShared("hub.lastError", "poll failed: " + pollFailureReason(error)); } catch {}
+          this.batchError = pollFailureReason(error);
+          try { this.updateStale(); setShared("hub.lastError", "poll failed: " + this.batchError); } catch {}
         }
       } finally {
         this.pollGate.end(token);
@@ -103,11 +104,7 @@ export default class SpaceTree extends Plumbing {
     for (const machine of [...this.pollFailures.keys()]) if (!names.includes(machine)) { this.pollFailures.delete(machine); pruned = true; }
     if (pruned) {
       this.refreshOrchError();
-      // Only remaining machines' failures keep the header warning.
-      if (this.orchStale && this.pollFailures.size === 0) {
-        this.orchStale = false;
-        try { setShared("hub.stale", false); } catch {}
-      }
+      this.updateStale();
     }
     const snapshots = this.hub?.snapshots;
     if (snapshots) for (const machine of [...snapshots.keys()]) if (!names.includes(machine)) snapshots.delete(machine);
@@ -134,7 +131,7 @@ export default class SpaceTree extends Plumbing {
     const key = `${machine ?? ""}#${generation}`, previous = this.hudInflight.get(key);
     // The host cannot cancel exec, so a timed-out poll keeps its guard; keep its cause too.
     if (previous) {
-      if (!this.pollFailures.has(machine)) this.pollFailures.set(machine, "previous poll still running");
+      if (!this.pollFailures.has(machine)) { this.pollFailures.set(machine, "previous poll still running"); this.updateStale(); }
       return false;
     }
     const attempt = { startedAt };
@@ -179,6 +176,7 @@ export default class SpaceTree extends Plumbing {
     this.pollFailures.delete(machine);
     this.lastSuccess.set(machine, at);
     this.refreshOrchError();
+    this.updateStale();
     if (machine != null) return;
     setShared("hud.panes.local", { ...data, at });
   }
@@ -192,6 +190,14 @@ export default class SpaceTree extends Plumbing {
   recordFailure(machine, reason) {
     this.pollFailures.set(machine, reason);
     this.orchError = orchErrorText(machine, reason);
+    this.updateStale();
+  }
+
+  // The only writer of orchStale and hub.stale: both follow the failure state
+  // staleText() reads, so text, header flag and shared flag never disagree.
+  updateStale() {
+    this.orchStale = this.pollFailures.size > 0 || this.batchError != null;
+    setShared("hub.stale", this.orchStale);
   }
 
   // Warning text: each failing machine's cause and the age of its last good data.
@@ -202,6 +208,7 @@ export default class SpaceTree extends Plumbing {
       const at = this.lastSuccess.get(machine);
       return `${machine ?? "local"}: ${reason} · ${at == null ? "no data yet" : `last update ${formatAge(now - at)}`}`;
     });
+    if (this.batchError) lines.push(`poll: ${this.batchError}`);
     if (this.machinesError) lines.push(`machine list: ${this.machinesError}`);
     return lines.join("\n");
   }
@@ -235,10 +242,9 @@ export default class SpaceTree extends Plumbing {
     this.pruneLastModel(names, results, data);
     data.lastModel = this.lastModel;
     this.orch = data;
-    // Stale only while a kept failure still has its warning entry.
-    this.orchStale = names.some((m, i) => !results[i] && this.pollFailures.has(m));
+    this.batchError = null;
+    this.updateStale();
     this.orchLoaded = this.orchLoaded || results.some(Boolean);
-    setShared("hub.stale", this.orchStale);
     setShared("hub.lastError", summarizePollFailures(names, this.pollFailures));
     this.hub.sync(cx);
   }

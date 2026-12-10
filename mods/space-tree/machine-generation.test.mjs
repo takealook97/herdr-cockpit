@@ -18,7 +18,8 @@ function setup(exec) {
   tree.pollFailures = new Map();
   tree.lastSuccess = new Map();
   tree.pollGate = poll.createPollGate();
-  tree.hub = { snapshots: new Map() };
+  tree.hub = { snapshots: new Map(), sync() {} };
+  tree.lastModel = {};
   tree.orchStale = true;
   const spawned = [];
   const cx = { sleep: () => new Promise(() => {}), spawn: fn => spawned.push(fn(cx)), notify() {} };
