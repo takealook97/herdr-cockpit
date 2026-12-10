@@ -605,20 +605,17 @@ func hudCachedUsageReport(ctx context.Context, accounts []HUDAccount, age time.D
 	if err != nil {
 		return out, "cache write failed: " + err.Error()
 	}
-	return hudRepliesFromCache(accounts, out, updates, merged), ""
+	return hudRepliesFromCache(accounts, out, merged), ""
 }
 
-// hudRepliesFromCache rebuilds each fetched account's reply from its merged cache
-// entry, so a newer stored rejection wins over this poll's older success.
-func hudRepliesFromCache(accounts, out []HUDAccount, updates, merged map[string]hudCacheEntry) []HUDAccount {
+// hudRepliesFromCache rebuilds every account's reply in the batch, fetched or
+// cache hit, from its merged cache entry, so a newer stored rejection wins.
+// Accounts without a merged entry keep this poll's own result.
+func hudRepliesFromCache(accounts, out []HUDAccount, merged map[string]hudCacheEntry) []HUDAccount {
 	replies := make([]HUDAccount, len(out))
 	copy(replies, out)
 	for i, a := range accounts {
-		key := hudAccountKey(a)
-		if _, fetched := updates[key]; !fetched {
-			continue
-		}
-		entry, ok := merged[key]
+		entry, ok := merged[hudAccountKey(a)]
 		if !ok {
 			continue
 		}

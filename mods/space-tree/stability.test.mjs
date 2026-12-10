@@ -136,3 +136,24 @@ test('pruning a retired machine recomputes orchError even while every remaining 
   assert.match(h.tree.orchError, /timed out/);
   assert.doesNotMatch(h.tree.staleText(), /remote/);
 });
+
+test('a poll that finishes after its machine was removed publishes nothing', async () => {
+  for (const outcome of ['error', 'success']) {
+    let release;
+    const h = setup({ execute: on => on
+      ? new Promise(resolve => { release = resolve; })
+      : Promise.resolve(hud()) });
+    await settle();
+    h.machineNames = []; h.now = 1000; h.refresh(); await settle();
+    release(outcome === 'error'
+      ? { code: 0, stdout: '{"error":"removed during poll","runs":[],"terminals":[]}' }
+      : hud([{ address: 'r1', model: 'm' }]));
+    await h.tick();
+    assert.ok(!h.tree.orchError, `${outcome}: orchError ${h.tree.orchError}`);
+    assert.equal(h.tree.pollFailures.has('remote'), false, outcome);
+    assert.equal(h.tree.hub.snapshots.has('remote'), false, outcome);
+    assert.doesNotMatch(h.tree.staleText(), /remote/, outcome);
+    assert.equal(h.tree.orchStale, false, outcome);
+    assert.equal(h.tree.lastModel['remote/r1'], undefined, outcome);
+  }
+});

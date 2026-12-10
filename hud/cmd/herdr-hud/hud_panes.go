@@ -253,8 +253,12 @@ func hudOrchAvailable() bool {
 	return err == nil && info.IsDir()
 }
 
+// hudPanesBudget bounds one panes snapshot (catalog, hc ls and per-terminal get).
+// Tests that fork fake helpers raise it so host load cannot empty the snapshot.
+var hudPanesBudget = 2500 * time.Millisecond
+
 func hudPanes(ctx context.Context) HUDPanes {
-	ctx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+	ctx, cancel := context.WithTimeout(ctx, hudPanesBudget)
 	defer cancel()
 	out := HUDPanes{Orch: hudOrchAvailable(), At: time.Now(), Runs: []HUDRun{}, Terminals: []HUDTerminal{}}
 	runs, err := allRuns()

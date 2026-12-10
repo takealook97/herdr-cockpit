@@ -13,6 +13,8 @@ function setup(exec) {
   const sleeps = [];
   const Tree = load(new URL('./main.js', import.meta.url), 'SpaceTree', {
     ...poll, Plumbing: class {}, Date: { now: () => now }, panes: () => [], setShared() {}, exec,
+    // pollMachine drops results for machines outside the current set; 'remote' is in it.
+    machines: () => [{ name: 'remote' }], spaces: () => [],
   });
   const tree = new Tree();
   tree.hudInflight = new Map();

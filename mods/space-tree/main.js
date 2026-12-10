@@ -69,11 +69,8 @@ export default class SpaceTree extends Plumbing {
     if (!token) return;
     cx.spawn(async cx => {
       try {
-        const names = [...new Set([null, ...machines().map(m => m.name), ...spaces().map(s => s.machine ?? null)])];
-        // A machine that left the set must not keep its old error in orchError or the warning.
-        let pruned = false;
-        for (const machine of [...this.pollFailures.keys()]) if (!names.includes(machine)) { this.pollFailures.delete(machine); pruned = true; }
-        if (pruned) this.refreshOrchError();
+        const names = this.machineNames();
+        this.pruneRetired(names);
         const results = await Promise.all(names.map(machine => this.pollMachine(cx, machine, token)));
         this.applyOrch(cx, names, results, token);
       } catch (error) {
@@ -86,6 +83,22 @@ export default class SpaceTree extends Plumbing {
         cx.notify();
       }
     });
+  }
+
+  machineNames() {
+    return [...new Set([null, ...machines().map(m => m.name), ...spaces().map(s => s.machine ?? null)])];
+  }
+
+  // A machine that left the set must not keep its old error in orchError or the warning.
+  pruneRetired(names) {
+    let pruned = false;
+    for (const machine of [...this.pollFailures.keys()]) if (!names.includes(machine)) { this.pollFailures.delete(machine); pruned = true; }
+    if (pruned) this.refreshOrchError();
+  }
+
+  // A result for a machine no longer in the current set is dropped on completion.
+  isRetired(machine) {
+    return !this.machineNames().includes(machine);
   }
 
   async pollMachine(cx, machine, token) {
@@ -121,10 +134,12 @@ export default class SpaceTree extends Plumbing {
         info.programKey = !reported || reported === key?.replace(/-code$/, "") ? key : info.program;
         info.at = at;
       }
+      if (this.isRetired(machine)) return null;
       if (this.pollGate.isCurrent(token)) this.recordSuccess(machine, data, at);
       return true;
     } catch (error) {
       if (!pending) release();
+      if (this.isRetired(machine)) return null;
       if (this.pollGate.isCurrent(token)) this.recordFailure(machine, pollFailureReason(error));
       return false;
     }
@@ -171,9 +186,14 @@ export default class SpaceTree extends Plumbing {
       .filter(([key]) => present.has(key) || (known.has(machineOf(key)) && !polled.has(machineOf(key)))));
   }
 
-  applyOrch(cx, names, results, token) {
+  applyOrch(cx, polledNames, polledResults, token) {
     if (!this.pollGate.isCurrent(token)) return;
-    for (const machine of this.hub.snapshots.keys()) if (!names.includes(machine)) this.hub.snapshots.delete(machine);
+    // Retired machines (result null, or no longer in the set) take no part in the outcome.
+    const current = this.machineNames();
+    const kept = polledNames.map((m, i) => [m, polledResults[i]]).filter(([m, r]) => r !== null && current.includes(m));
+    const names = kept.map(([m]) => m), results = kept.map(([, r]) => r);
+    this.pruneRetired(current);
+    for (const machine of [...this.hub.snapshots.keys()]) if (!current.includes(machine)) this.hub.snapshots.delete(machine);
     const data = mergeHuds([...this.hub.snapshots.values()]);
     for (const info of data.runs.flatMap(run => run.workers ?? [])) {
       if (info.terminal && info.model && (!this.lastModel[info.terminal]?.model || this.lastModel[info.terminal].programKey !== info.programKey))

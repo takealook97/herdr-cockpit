@@ -405,6 +405,11 @@ fi
 	// A fake orch serves the catalog so the real orch and home are never read.
 	writeCatalogBin(t, bin, "#!/bin/sh\n[ \"$1\" = models ] && [ \"$2\" = --json ] || exit 1\nprintf '%s\\n' '[{\"key\":\"codex-low-h\",\"model\":\"gpt-fake-w\",\"display\":\"gpt-fake-w\",\"effort\":\"high\"}]'\n")
 	t.Setenv("PATH", bin)
+	// The production 2.5s snapshot budget covers forking the fake orch and hc; under
+	// parallel test load that can expire and leave terminals empty. Assertions stay unchanged.
+	oldBudget := hudPanesBudget
+	hudPanesBudget = time.Minute
+	t.Cleanup(func() { hudPanesBudget = oldBudget })
 	for _, r := range []*Run{{ID: "active", Status: "active", HeadPane: "t-head", Workspace: "space", Tab: "tab", Mode: "full", Workers: []*Worker{{Name: "worker", Terminal: "t-worker", Pane: "pane", Key: "codex-low-h", Family: "openai", Role: roleProduce, Status: "closed"}}}, {ID: "closed", Status: "closed"}} {
 		if err := os.MkdirAll(runDir(r.ID), 0700); err != nil {
 			t.Fatal(err)
@@ -429,7 +434,7 @@ fi
 		t.Fatalf("worker: %+v", w)
 	}
 	if len(out.Terminals) != 2 || out.Terminals[0].Model != "sonnet" || out.Terminals[0].Effort != "medium" || out.Terminals[1].Model != "gpt-fake" || out.Terminals[1].Effort != "low" {
-		t.Fatalf("terminals: %+v", out.Terminals)
+		t.Fatalf("terminals: %+v (error %q)", out.Terminals, out.Error)
 	}
 }
 func TestHUDCommandUsage(t *testing.T) {

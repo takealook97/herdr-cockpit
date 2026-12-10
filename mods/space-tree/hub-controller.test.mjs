@@ -109,7 +109,8 @@ test('failed layout write reports error and can be retried', async () => {
   assert.ok(h.calls.some(c => c.notify?.body === 'failed')); assert.deepEqual(runs(h), []);
   // A failed open gives hub.open back, so the flag matches the unchanged screen.
   assert.equal(h.shared.get('hub.open'), false);
-  h.failWrite = false; h.view.open(h.cx); await h.flush();
+  // The failed grid waits out its cooldown before a reopen writes again.
+  h.failWrite = false; h.now += 10000; h.view.open(h.cx); await h.flush();
   assert.equal(runs(h)[0][0], 'layout.select');
 });
 
@@ -516,4 +517,20 @@ test('a direct open inside the cooldown skips layout validation and does not ext
   h.layout = undefined;
   h.now = 11000; h.view.open(h.cx, 't1'); await h.flush();
   assert.equal(h.writes.length, 2, 'the grid retries once the original cooldown ends');
+});
+
+test('reopening a closed hub inside the cooldown skips validation and keeps the original failure time', async () => {
+  const h = setup(); await h.flush();
+  h.layout = { type: 'leaf', id: 'other' };
+  h.now = 1000; h.view.open(h.cx, 't1'); await h.flush();
+  assert.equal(h.view.active(), false, 'the failed first open rolls back');
+  const [signature] = [...h.view.failures.keys()];
+  assert.equal(h.view.failures.get(signature).at, 1000);
+  h.now = 9000; h.view.open(h.cx, 't1'); await h.flush();
+  assert.equal(h.view.failures.get(signature).at, 1000, 'a reopen inside the cooldown must not reset the timer');
+  assert.equal(h.view.active(), false, 'a skipped reopen does not leave the hub marked open');
+  h.layout = undefined;
+  h.now = 11000; h.view.open(h.cx, 't1'); await h.flush();
+  assert.equal(h.writes.length, 1, 'a single retry once the original cooldown ends');
+  assert.equal(h.view.active(), true);
 });
