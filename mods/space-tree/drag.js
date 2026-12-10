@@ -18,7 +18,10 @@ function validate(view, source, row, api, spaces = api.spaces()) {
   const target = spaces.find(s => s.id === (row.kind === "space" ? row.id : row.space));
   if (!target || (row.kind === "tab" && !indexed(target.tabs?.find(t => t.id === row.id)))) return unavailable;
   if (row.kind === "tab" && target.id === from.id && row.id !== source.id) return { ok: true };
-  if (orchPending(view)) return { ok: false, reason: orchWarning };
+  if (orchPending(view)) {
+    const error = typeof view.orchError === "string" && view.orchError ? view.orchError : null;
+    return { ok: false, reason: error ? `orch status unavailable: ${error}` : orchWarning };
+  }
   return canMoveTab({ tab, panes: api.panes(), orchIndex: orchIndexes(view.orch),
     fromSpace: from, toSpace: target });
 }
@@ -56,7 +59,10 @@ export function dropTab(view, row, cx, api) {
     }
   } else {
     view.movingTab = true;
+    // A drop on another space's tab row lands at that row's position; space rows append.
+    // Keep the anchor's id: its index is re-read when the move completes.
     executeMove(tab, ps, target.id, {
+      anchor: row.kind === "tab" ? row.id : undefined,
       ...api,
       after: fn => cx.timer.after(50, next => { cx = next; fn(); }),
       done: () => { view.movingTab = false; cx.notify(); },
@@ -165,6 +171,15 @@ export function executeMove(tab, originalPanes, targetId, api) {
       if (tab.named && newTabId) {
         try { api.run("tab.rename", { id: newTabId, name: tab.name }); }
         catch { return fail("The tab moved, but its custom name could not be restored."); }
+      }
+      if (api.anchor != null && newTabId) {
+        const placeWarning = "The tab moved, but could not be placed at the dropped position.";
+        const index = target()?.tabs?.find(t => t.id === api.anchor)?.index;
+        if (!Number.isInteger(index) || index < 1) api.warn(placeWarning);
+        else {
+          try { api.run("tab.move", { id: newTabId, index }); }
+          catch { api.warn(placeWarning); }
+        }
       }
       // Herdr closes a space once its last tab leaves; say so instead of letting it vanish silently.
       if (source && !api.spaces().some(s => s.id === source.id)) {

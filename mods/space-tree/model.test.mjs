@@ -49,15 +49,14 @@ test("rail palette is dark-mode jewel tones, not pastel", () => {
   for (const c of SECTION_PALETTE) { assert.match(c, /^#[0-9a-f]{6}$/); assert.ok(lightness(c) >= 0.25 && lightness(c) <= 0.6, c); }
 });
 
-test("only an active run head mapping labels a Head", () => {
+test("an agent pane on a machine with orch is a Head whether or not a run is active", () => {
   const p = pane("p", "tab", { terminal: "agent" });
-  const terminals = [{ address: "agent" }];
-  assert.equal(paneName(p, 0, orchIndexes({ orch: true, terminals })), "codex");
+  const terminals = [{ address: "agent", program: "codex" }];
+  assert.equal(paneName(p, 0, orchIndexes({ orch: true, terminals })), "head");
   assert.equal(paneName(p, 0, orchIndexes({ orch: false, terminals })), "codex");
-  assert.equal(paneName(p, 0, orchIndexes({ orch: true, terminals, runs: [{ head_terminal: "agent" }] })), "head");
   const rows = buildTree({ spaces: [{ id: "s", name: "S", tabs: [{ id: "tab", name: "T" }] }], panes: [p], orch: { orch: true, terminals } });
   const row = rows.find(r => r.kind === "pane");
-  assert.equal(row.head, false); assert.equal(row.name, "codex");
+  assert.equal(row.head, true); assert.equal(row.name, "head"); assert.equal(row.orch, false);
   const worker = orchIndexes({ orch: true, terminals, runs: [{ head_terminal: "agent", workers: [{ terminal: "agent", name: "w1" }] }] });
   assert.equal(paneName(p, 0, worker), "w1");
   assert.equal(paneName(p, 0, worker, { "space-tree.alias.pane.agent": "Mine" }), "Mine");
@@ -137,7 +136,9 @@ test("pane naming precedence: alias, worker, Head, main, sub and fallback", () =
   const w = pane("p", "tab", { terminal: "worker" });
   assert.equal(paneName(w, 0, index, { [aliasKey("pane", "worker")]: "내 이름" }), "내 이름");
   assert.equal(paneName(w, 0, index), "impl");
-  assert.equal(paneName(pane("p", "tab", { terminal: "head" }), 0, index), "head");
+  assert.equal(paneName(pane("p", "tab", { terminal: "head", program: { name: "Codex", agent: true } }), 0,
+    orchIndexes({ ...orch, orch: true })), "head");
+  assert.equal(paneName(pane("p", "tab", { terminal: "head" }), 0, index), "codex");
   assert.equal(paneName(pane("p"), 0, index), "codex");
   assert.equal(paneName(pane("p"), 1, index), "codex");
   assert.equal(paneName(pane("p"), 4, index), "codex");
@@ -194,8 +195,8 @@ test("prune removes dead keys and preserves explicit open/closed states without 
 });
 
 test("run data retains Head naming and drag guard without a tab badge", () => {
-  const rows = buildTree({ spaces: [sp("repo", [tab("tab")])], activeSpaceId: "repo", orch,
-    panes: [pane("head-pane", "tab", { terminal: "head", focused: true })] });
+  const rows = buildTree({ spaces: [sp("repo", [tab("tab")])], activeSpaceId: "repo", orch: { ...orch, orch: true },
+    panes: [pane("head-pane", "tab", { terminal: "head", focused: true, program: { name: "Codex", agent: true } })] });
   assert.equal(rows.find(r => r.kind === "space").badge, undefined);
   assert.equal(rows.find(r => r.kind === "tab").badge, undefined);
   const head = rows.find(r => r.kind === "pane");
