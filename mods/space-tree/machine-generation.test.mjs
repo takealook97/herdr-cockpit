@@ -3,14 +3,14 @@ import assert from 'node:assert/strict';
 import { load } from './host.test.mjs';
 import * as poll from './poll.js';
 import { beginTabDrag, dropTab } from './drag.js';
-import { mergeHuds } from './hub-model.js';
+import { mergeHuds, hudDataProblem } from './hub-model.js';
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
 function setup(exec) {
   let names = ['remote'];
   const Tree = load(new URL('./main.js', import.meta.url), 'SpaceTree', {
-    ...poll, mergeHuds, Plumbing: class {}, Date, panes: () => [], setShared() {}, exec,
+    ...poll, mergeHuds, hudDataProblem, Plumbing: class {}, Date, panes: () => [], setShared() {}, exec,
     machines: () => names.map(name => ({ name })), spaces: () => [],
   });
   const tree = new Tree();
@@ -144,7 +144,7 @@ test('a recovered machine applies its HUD result before lifting stale, so a drop
 test('a fresh view defines both stale flags as false before the first poll completes', () => {
   const shared = {};
   const Tree = load(new URL('./main.js', import.meta.url), 'SpaceTree', {
-    ...poll, mergeHuds, Date, panes: () => [], exec: () => new Promise(() => {}),
+    ...poll, mergeHuds, hudDataProblem, Date, panes: () => [], exec: () => new Promise(() => {}),
     setShared: (k, v) => { shared[k] = v; }, machines: () => [], spaces: () => [], props: () => ({}),
     initRename() {}, createPollGate: poll.createPollGate, Plumbing: class { init() {} }, Hub: class { init() {} }, nextCommand: () => new Promise(() => {}),
   });

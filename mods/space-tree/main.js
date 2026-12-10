@@ -3,7 +3,7 @@ import { h_flex, v_flex } from "gpui-base";
 import { spaces, machines, panes, terminals, run, exec, shared, setShared, theme, openOverlay, closeOverlay, nextCommand, props, notify } from "herdr";
 import Plumbing from "./plumbing.js";
 import Hub from "./hub.js";
-import { mergeHuds } from "./hub-model.js";
+import { mergeHuds, hudDataProblem } from "./hub-model.js";
 import { createPollGate, withTimeout, HUD_EXEC_TIMEOUT_MS, pollFailureReason, summarizePollFailures } from "./poll.js";
 import { buildTree, aliasKey, machineId, rowId, pruneFolded, assignSectionColors, SECTION_PALETTE } from "./model.js";
 import { clearDrag, beginTabDrag, hoverTabTarget, dropTab } from "./drag.js";
@@ -151,7 +151,9 @@ export default class SpaceTree extends Plumbing {
       try { data = JSON.parse(r.stdout); } catch { throw new Error("invalid JSON"); }
       if (!data || typeof data !== "object") throw new Error("bad hud data");
       if (typeof data.error === "string" && data.error) throw new Error(data.error);
-      if (data.error || !Array.isArray(data.runs) || !Array.isArray(data.terminals)) throw new Error("bad hud data");
+      if (data.error) throw new Error("bad hud data");
+      const problem = hudDataProblem(data);
+      if (problem) throw new Error(`bad hud data: ${problem}`);
       const observed = new Map(panes().map(p => [p.terminal, p.program?.key]));
       const qualify = id => !id || !machine || id.includes("/") ? id : `${machine}/${id}`;
       const at = Date.now();

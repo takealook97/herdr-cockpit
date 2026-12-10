@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { load, host } from './host.test.mjs';
-import { mergeHuds } from './hub-model.js';
+import { mergeHuds, hudDataProblem } from './hub-model.js';
 import * as poll from './poll.js';
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
@@ -28,7 +28,7 @@ function setup(options = {}) {
     nextCommand: () => new Promise(() => {}), spaces: () => [], panes: () => [],
     machines: () => { if (h.fail === 'machines') { h.fail = null; throw new Error('machines'); }
       return h.machineNames.map(name => ({ name })); },
-    mergeHuds: snapshots => { if (h.fail === 'merge') { h.fail = null; throw new Error('merge'); }
+    hudDataProblem, mergeHuds: snapshots => { if (h.fail === 'merge') { h.fail = null; throw new Error('merge'); }
       return mergeHuds(snapshots); },
     // The fresh view's initial hub.stale=false write is not the injected poll failure.
     setShared: (key, value) => { if (h.ready && (h.fail === 'shared' || h.fail === 'shared-always')) {

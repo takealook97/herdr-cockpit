@@ -32,8 +32,28 @@ export function headsFrom(hud = {}, panes = [], spaces = []) {
   return heads;
 }
 
+const isRecord = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+// Mirrors agent-list validOrchPayload for the rows mergeHuds reads; null when well formed.
+export function hudDataProblem(data) {
+  if (!isRecord(data)) return 'not an object';
+  if (!Array.isArray(data.runs)) return 'runs is not an array';
+  if (!Array.isArray(data.terminals)) return 'terminals is not an array';
+  for (const run of data.runs) {
+    if (!isRecord(run)) return 'run is not an object';
+    if (run.workers === undefined || run.workers === null) continue;
+    if (!Array.isArray(run.workers)) return 'run workers is not an array';
+    if (!run.workers.every(w => isRecord(w) && typeof w.terminal === 'string')) return 'worker terminal is not a string';
+  }
+  if (!data.terminals.every(isRecord)) return 'terminal is not an object';
+  return null;
+}
+
 // Poll each machine's local helper. Only unqualified addresses gain a prefix.
-export function mergeHuds(snapshots) {
+// A malformed stored snapshot is skipped so it cannot break the merge for others.
+export function mergeHuds(all) {
+  const snapshots = all.filter(s => isRecord(s) && isRecord(s.data)
+    && hudDataProblem({ ...s.data, runs: s.data.runs ?? [], terminals: s.data.terminals ?? [] }) === null);
   const qualify = (machine, address) => !address || !machine || address.includes('/') ? address : `${machine}/${address}`;
   return {
     orch: snapshots.some(({ data }) => data.orch === true),
