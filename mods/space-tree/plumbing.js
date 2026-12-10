@@ -112,8 +112,7 @@ export default class Spaces extends View {
         this.machinesError = String(e?.message ?? e);
       } finally {
         this.machinesBusy = false;
-        this.updateStale?.();
-        cx.notify();
+        try { this.updateStale?.(); } catch {} finally { cx.notify(); }
       }
     });
   }

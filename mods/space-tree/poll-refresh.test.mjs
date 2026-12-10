@@ -31,7 +31,8 @@ function setup(options = {}) {
     hudDataProblem, snapshotProblem, mergeHuds: snapshots => { if (h.fail === 'merge') { h.fail = null; throw new Error('merge'); }
       return mergeHuds(snapshots); },
     // The fresh view's initial hub.stale=false write is not the injected poll failure.
-    setShared: (key, value) => { if (h.ready && (h.fail === 'shared' || h.fail === 'shared-always')) {
+    // One-shot 'shared' targets the poll's own writes; hub.stale writes swallow their failures.
+    setShared: (key, value) => { if (h.ready && ((h.fail === 'shared' && key !== 'hub.stale') || h.fail === 'shared-always')) {
       if (h.fail === 'shared') h.fail = null;
       throw new Error('shared');
     } return h.deps.setShared(key, value); },
@@ -196,4 +197,23 @@ test('a superseded success must preserve the current refresh failure reason', as
   await finishTick(h);
   assert.equal(h.shared.get('hub.stale'), true);
   assert.equal(h.shared.get('hub.lastError'), 'remote: previous poll still running');
+});
+
+test('a throwing hub.stale write keeps the local flags and is retried on the next recompute', async () => {
+  const h = setup();
+  const writes = [];
+  const base = h.deps.setShared;
+  let throwOnce = true;
+  h.deps.setShared = (key, value) => {
+    if (key === 'hub.stale' && throwOnce) { throwOnce = false; throw new Error('shared'); }
+    if (key === 'hub.stale') writes.push(value);
+    return base(key, value);
+  };
+  assert.doesNotThrow(() => h.tree.recordFailure('remote', 'offline'));
+  assert.equal(h.tree.hudStale, true);
+  assert.equal(h.tree.orchStale, true);
+  h.tree.pollFailures.delete('remote');
+  h.tree.updateStale();
+  assert.equal(h.tree.orchStale, false);
+  assert.deepEqual(writes, [false]);
 });

@@ -209,7 +209,8 @@ export default class SpaceTree extends Plumbing {
   updateStale() {
     this.hudStale = this.pollFailures.size > 0 || this.batchError != null;
     this.orchStale = this.hudStale || !!this.machinesError;
-    setShared("hub.stale", this.orchStale);
+    // A failed shared write must not abort the caller; the next recompute writes again.
+    try { setShared("hub.stale", this.orchStale); } catch {}
   }
 
   // Warning text: each failing machine's cause and the age of its last good data.

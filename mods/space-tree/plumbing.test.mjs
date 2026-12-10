@@ -113,3 +113,17 @@ test('refreshMachines recomputes stale flags on failure and on recovery', async 
   assert.match(seen[0], /boom/);
   assert.equal(seen[1], null);
 });
+
+test('refreshMachines still notifies when the stale recompute throws', async () => {
+  const h = setup(); await h.flush();
+  let notified = 0; h.cx.notify = () => { notified++; };
+  h.view.updateStale = () => { throw new Error('shared'); };
+  h.hcReply = { code: 1, stdout: '', stderr: 'offline' };
+  let rejected = null;
+  const spawn = h.cx.spawn; h.cx.spawn = fn => { const t = spawn(fn); t?.catch?.(e => { rejected = e; }); return t; };
+  h.view.refreshMachines(h.cx); await h.flush(); await settle();
+  assert.match(h.view.machinesError, /offline/);
+  assert.equal(h.view.machinesBusy, false);
+  assert.equal(notified, 1);
+  assert.equal(rejected, null);
+});
