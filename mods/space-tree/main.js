@@ -203,8 +203,8 @@ export default class SpaceTree extends Plumbing {
   }
 
   // The only writer of hudStale, orchStale and hub.stale (after init).
-  // hudStale: HUD poll failures only; the tab-move guard reads it, so a machine
-  // list failure never blocks moves. orchStale and hub.stale drive the display:
+  // hudStale: HUD poll failures only. The tab-move guard reads pollFailures and
+  // batchError for the source machine, so a machine list failure never blocks moves. orchStale and hub.stale drive the display:
   // hudStale or a machine list error, the same inputs staleText() reads.
   updateStale() {
     this.hudStale = this.pollFailures.size > 0 || this.batchError != null;

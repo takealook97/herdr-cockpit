@@ -5,8 +5,16 @@ export function clearDrag(view, cx) {
   view.pressed = null; view.over = null;
   cx.notify();
 }
-const orchPending = view => view.hudStale || !view.orchLoaded;
 const orchWarning = "orch status not loaded yet; try again in a moment";
+// A move stays on one machine (canMoveTab), so only the source machine's poll
+// matters; null is the local machine, as in pollFailures.
+function orchBlock(view, machine) {
+  if (view.batchError != null) return `orch status unavailable: ${view.batchError}`;
+  if (view.pollFailures?.has(machine)) {
+    return `orch status unavailable: ${machine ?? "local"}: ${view.pollFailures.get(machine)}`;
+  }
+  return view.orchLoaded ? null : orchWarning;
+}
 function validate(view, source, row, api, spaces = api.spaces()) {
   if (row?.hub || source?.hub) return { ok: false, reason: "Hub is a locked section." };
   const unavailable = { ok: false, reason: "The tab or space is no longer available." };
@@ -18,10 +26,10 @@ function validate(view, source, row, api, spaces = api.spaces()) {
   const target = spaces.find(s => s.id === (row.kind === "space" ? row.id : row.space));
   if (!target || (row.kind === "tab" && !indexed(target.tabs?.find(t => t.id === row.id)))) return unavailable;
   if (row.kind === "tab" && target.id === from.id && row.id !== source.id) return { ok: true };
-  if (orchPending(view)) {
+  const blocked = orchBlock(view, from.machine ?? null);
+  if (blocked) {
     view.trySyncMachines?.();
-    const error = typeof view.orchError === "string" && view.orchError ? view.orchError : null;
-    return { ok: false, reason: error ? `orch status unavailable: ${error}` : orchWarning };
+    return { ok: false, reason: blocked };
   }
   return canMoveTab({ tab, panes: api.panes(), orchIndex: orchIndexes(view.orch),
     fromSpace: from, toSpace: target });

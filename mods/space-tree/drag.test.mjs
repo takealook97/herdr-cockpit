@@ -209,9 +209,9 @@ test("a failed positioning warns and still completes the move", () => {
 });
 
 test("pending orch status names the helper error when one is recorded", () => {
-  for (const [orchError, text] of [["helper timed out", "orch status unavailable: helper timed out"],
-    ["", "orch status not loaded yet; try again in a moment"], [undefined, "orch status not loaded yet; try again in a moment"]]) {
-    const h = harness(), view = { orchError, orch: {}, tabDrag: { id: "tb1", space: "sp1" } };
+  for (const [failures, text] of [[new Map([[null, "helper timed out"]]), "orch status unavailable: local: helper timed out"],
+    [new Map(), "orch status not loaded yet; try again in a moment"], [undefined, "orch status not loaded yet; try again in a moment"]]) {
+    const h = harness(), view = { pollFailures: failures, orch: {}, tabDrag: { id: "tb1", space: "sp1" } };
     dropTab(view, { kind: "space", id: "sp2" }, { notify() {} }, h.api);
     assert.deepEqual(h.warnings, [text]);
   }
@@ -224,11 +224,13 @@ test("a command exception stops the sequence and clears the busy state", () => {
 });
 
 test("drops fail closed before the first orch poll and with stale orch data", () => {
-  for (const flags of [{}, { polling: true }, { orchLoaded: true, hudStale: true }]) {
+  for (const [flags, text] of [[{}, "orch status not loaded yet; try again in a moment"],
+    [{ polling: true }, "orch status not loaded yet; try again in a moment"],
+    [{ orchLoaded: true, pollFailures: new Map([[null, "offline"]]) }, "orch status unavailable: local: offline"]]) {
     const h = harness(), view = { ...flags, orch: {}, tabDrag: { id: "tb1", space: "sp1" } };
     dropTab(view, { kind: "space", id: "sp2" }, { notify() {} }, h.api);
     assert.deepEqual(h.calls, []);
-    assert.deepEqual(h.warnings, ["orch status not loaded yet; try again in a moment"]);
+    assert.deepEqual(h.warnings, [text]);
   }
 });
 
@@ -323,7 +325,7 @@ test("recovery observes a keep that applies before its dispatch throws", () => {
 
 test('native sibling reorder works offline and for protected sources, while relocation stays guarded', () => {
   const cases = [
-    { flags: {} }, { flags: { orchLoaded: true, hudStale: true } },
+    { flags: {} }, { flags: { orchLoaded: true, pollFailures: new Map([[null, 'offline']]) } },
     { flags: { orchLoaded: true, orch: { runs: [{ workers: [{ terminal: 't1' }] }] } } },
     { flags: { orchLoaded: true }, panes: [{ tab: 'tb1', terminal: null }] },
     { flags: { orchLoaded: true }, panes: [] },
@@ -389,4 +391,26 @@ test("H2: a vanished anchor skips positioning and warns", () => {
   assert.equal(h.calls.filter(c => c.command === "tab.move").length, 0);
   assert.deepEqual(h.warnings, ["The tab moved, but could not be placed at the dropped position."]);
   assert.equal(view.movingTab, false);
+});
+
+test("a failing remote machine does not block a local move between local spaces", () => {
+  const h = harness(), cx = { notify() {}, timer: { after: (_ms, fn) => h.queue.push(() => fn(cx)) } };
+  const view = { orchLoaded: true, orch: {}, pollFailures: new Map([["deepeet", "ssh: connect to host"]]),
+    batchError: null, hudStale: true, orchError: "deepeet: ssh: connect to host", tabDrag: { id: "tb1", space: "sp1" } };
+  dropTab(view, { kind: "space", id: "sp2" }, cx, h.api); h.flush();
+  assert.deepEqual(h.warnings, []);
+  assert.ok(h.calls.some(c => c.command === "terminal.park"));
+});
+
+test("the source machine's own failure, a batch error, or no poll yet refuses the move", () => {
+  for (const [flags, text] of [
+    [{ orchLoaded: true, pollFailures: new Map([[null, "helper timed out"]]) }, "orch status unavailable: local: helper timed out"],
+    [{ orchLoaded: true, pollFailures: new Map(), batchError: "exit code 2" }, "orch status unavailable: exit code 2"],
+    [{ orchLoaded: false, pollFailures: new Map() }, "orch status not loaded yet; try again in a moment"],
+  ]) {
+    let synced = 0;
+    const h = harness(), view = { ...flags, orch: {}, trySyncMachines: () => synced++, tabDrag: { id: "tb1", space: "sp1" } };
+    dropTab(view, { kind: "space", id: "sp2" }, { notify() {} }, h.api);
+    assert.deepEqual(h.calls, []); assert.deepEqual(h.warnings, [text]); assert.equal(synced, 1);
+  }
 });
