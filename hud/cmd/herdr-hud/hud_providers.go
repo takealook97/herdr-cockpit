@@ -166,7 +166,7 @@ func hudCodexReadReply(ctx context.Context, stdout io.Reader) (HUDAccount, error
 	if ctx.Err() != nil {
 		return HUDAccount{}, hudKindErr("timeout", "codex usage timed out")
 	}
-	if malformed {
+	if scanner.Err() != nil || malformed {
 		return HUDAccount{}, hudKindErr("bad_response", "invalid codex app-server output")
 	}
 	return HUDAccount{}, errors.New("codex app-server stopped without usage")
@@ -244,10 +244,12 @@ var hudClaudeUsageURL = "https://api.anthropic.com/api/oauth/usage?cedar_ember=1
 
 // hudReadKind gives the error_kind of a body read failure: a context deadline or
 // a transport timeout (client timeout, net.Error) is a timeout; any other read
-// failure is a transport error. Only a fully read body that fails to parse is a
-// bad response, and the parsers report that themselves.
+// failure (truncated body, closed connection) is a bad response.
 func hudReadKind(ctx context.Context, err error) string {
-	return hudTransportKind(ctx, err)
+	if kind := hudTransportKind(ctx, err); kind == "timeout" {
+		return kind
+	}
+	return "bad_response"
 }
 
 var hudClaudeCurrentUser = user.Current

@@ -155,6 +155,21 @@ func hudMergeEntry(stored hudCacheEntry, existed bool, update hudCacheEntry) boo
 	return !stored.FetchedAt.After(update.FetchedAt)
 }
 
+// hudKeepWindowsWithFailure keeps a newer stored reading's windows and reading
+// time while still recording the overlapping failure's error details.
+func hudKeepWindowsWithFailure(stored, failure hudCacheEntry) hudCacheEntry {
+	merged := stored
+	merged.Account.Stale = true
+	merged.Account.Error = failure.Account.Error
+	merged.Account.ErrorKind = failure.Account.ErrorKind
+	merged.Error = failure.Error
+	merged.FailAt = failure.FailAt
+	merged.RetryAt = failure.RetryAt
+	merged.StartedAt = failure.StartedAt
+	merged.Status = failure.Status
+	return merged
+}
+
 func hudPruneCache(cache map[string]hudCacheEntry, now time.Time) map[string]hudCacheEntry {
 	out := make(map[string]hudCacheEntry, len(cache))
 	cutoff := now.Add(-hudCacheMaxIdle)

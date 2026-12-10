@@ -447,7 +447,10 @@ func hudMergeCache(updates map[string]hudCacheEntry) error {
 	for key, entry := range updates {
 		prev, existed := cache[key]
 		if !hudMergeEntry(prev, existed, entry) {
-			continue
+			if entry.Error == "" {
+				continue
+			}
+			entry = hudKeepWindowsWithFailure(prev, entry)
 		}
 		if ev := hudUsageEventFor(key, prev, existed, entry); ev != nil {
 			events = append(events, *ev)

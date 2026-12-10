@@ -281,7 +281,7 @@ func TestLateFailureDoesNotOverwriteNewerSuccess(t *testing.T) {
 			}
 		}
 		got := hudReadCache()[key]
-		if got.Error != "" || got.Account.FiveHour == nil || got.Account.FiveHour.Used != 42 {
+		if got.Account.FiveHour == nil || got.Account.FiveHour.Used != 42 || !got.FetchedAt.Equal(t2) {
 			t.Fatalf("got %+v", got)
 		}
 	}
@@ -430,5 +430,70 @@ func TestCodexMalformedThenEOFIsBadResponse(t *testing.T) {
 	_, err = hudCodexReadReply(context.Background(), strings.NewReader(""))
 	if kind := hudErrorKind(err); kind != "" {
 		t.Fatalf("empty stream kind = %q", kind)
+	}
+}
+
+// Poll B reads an empty cache and blocks in its fetch; poll A stores a success;
+// B then fails with a rejection. The windows stay, the rejection is recorded.
+func TestRV2OverlappingPollLosesNewerRejection(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", dir)
+	acct := []HUDAccount{{Provider: "claude", Home: "/fake", ID: "x"}}
+	entered, release := make(chan struct{}), make(chan struct{})
+	slow := map[string]hudFetchFunc{"claude": func(context.Context, string) (HUDAccount, error) {
+		close(entered)
+		<-release
+		return HUDAccount{}, &hudKindError{Kind: "rejected", Status: 401, Msg: "login required"}
+	}}
+	fast := map[string]hudFetchFunc{"claude": func(context.Context, string) (HUDAccount, error) {
+		return HUDAccount{FiveHour: &HUDWindow{Used: 9}}, nil
+	}}
+	done := make(chan struct{})
+	go func() { hudCachedUsage(context.Background(), acct, 0, true, slow); close(done) }()
+	<-entered
+	hudCachedUsage(context.Background(), acct, 0, true, fast)
+	close(release)
+	<-done
+	got := hudReadCache()[hudAccountKey(acct[0])]
+	if got.Account.FiveHour == nil || got.Account.FiveHour.Used != 9 || got.FetchedAt.IsZero() {
+		t.Fatalf("windows lost: %+v", got)
+	}
+	if got.Account.ErrorKind != "rejected" || got.Error == "" || got.FailAt.IsZero() {
+		t.Fatalf("rejection dropped: %+v", got)
+	}
+	third := hudCachedUsage(context.Background(), acct, 0, true, fast)
+	if third[0].ErrorKind != "rejected" || third[0].FiveHour == nil || third[0].FiveHour.Used != 9 {
+		t.Fatalf("third poll = %+v", third[0])
+	}
+	raw, _ := os.ReadFile(hudEventsPath())
+	if n := strings.Count(string(raw), `"kind":"rejected"`); n != 1 {
+		t.Fatalf("rejection events = %d: %s", n, raw)
+	}
+}
+
+func TestRV2TruncatedClaudeBody(t *testing.T) {
+	hudKindFakeKeychain(t)
+	home := hudKindClaudeHome(t, time.Now().Add(time.Hour).UnixMilli())
+	hudKindServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		w.WriteHeader(200)
+		_, _ = w.Write([]byte("{"))
+		w.(http.Flusher).Flush()
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err == nil {
+			conn.Close()
+		}
+	})
+	_, err := fetchClaudeUsage(context.Background(), home)
+	if kind := hudErrorKind(err); kind != "bad_response" {
+		t.Fatalf("kind = %q err = %v", kind, err)
+	}
+}
+
+func TestRV2CodexOversizeMalformedLine(t *testing.T) {
+	line := "{" + strings.Repeat("!", 4<<20) + "\n"
+	_, err := hudCodexReadReply(context.Background(), strings.NewReader(line))
+	if kind := hudErrorKind(err); kind != "bad_response" {
+		t.Fatalf("kind = %q err = %v", kind, err)
 	}
 }
