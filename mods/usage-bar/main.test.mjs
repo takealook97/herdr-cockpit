@@ -1911,6 +1911,10 @@ test('malformed account entries keep the previous snapshot like bad JSON', async
     { accounts: [{ ...freshUsage(T0).accounts[1], label: 42 }] },
     { accounts: [null] },
     { accounts: [{ ...freshUsage(T0).accounts[1], weekly: { used_pct: 'high' } }] },
+    { accounts: [{ ...freshUsage(T0).accounts[1], weekly: {}, error: 'HTTP 503' }] },
+    { accounts: [{ ...freshUsage(T0).accounts[1], five_hour: {} }] },
+    { accounts: [{ ...freshUsage(T0).accounts[0], coupons: { available: 1, next_expires_at: { toString: null } } }] },
+    { accounts: [{ ...freshUsage(T0).accounts[0], coupons: { available: 'one' } }] },
   ];
   for (const data of bad) {
     const h = clocked(); await h.flush();
@@ -1944,4 +1948,14 @@ test('accounts retained because of a top-level error show that error in the tool
   const claude = card(h, 'claude');
   assert.equal(claude.nodes[0].style.opacity, 1);
   assert.equal(claude.style.tooltip, 'Stale reading · registry unavailable · updated 13:00');
+});
+
+test('a retained account with its own older error also shows the top-level discovery error', async () => {
+  const h = clocked(); await h.flush();
+  h.respond(() => reply({ accounts: [{ ...freshUsage(T0).accounts[1], error: 'HTTP 429' }] }));
+  h.view.clock = () => minutes(5);
+  h.view.refresh('usage', h.cx); await h.flush();
+  h.respond(() => reply({ accounts: [], error: 'registry unavailable' }));
+  h.view.refresh('usage', h.cx); await h.flush();
+  assert.equal(card(h, 'claude').style.tooltip, 'HTTP 429 · registry unavailable · updated 13:00');
 });

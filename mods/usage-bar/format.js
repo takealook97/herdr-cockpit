@@ -47,7 +47,7 @@ export function failureReason(account, { machineFailed = false, warning } = {}) 
   if (!base) return null;
   const at = readingTime(account);
   const parts = [base];
-  if (!error && typeof account?.stale_reason === 'string' && account.stale_reason) {
+  if (typeof account?.stale_reason === 'string' && account.stale_reason) {
     parts.push(account.stale_reason.slice(0, REASON_LIMIT));
   }
   if (at !== null) parts.push(`updated ${clock(new Date(at))}`);

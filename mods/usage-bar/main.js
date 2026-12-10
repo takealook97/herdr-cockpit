@@ -628,11 +628,12 @@ function sysSignature(sys, stale) {
 const isText = value => typeof value === 'string';
 const optional = (value, test) => value === undefined || value === null || test(value);
 const isWindow = value => value && typeof value === 'object' && !Array.isArray(value)
-  && optional(value.used_pct, Number.isFinite) && optional(value.resets_at, isText);
+  && Number.isFinite(value.used_pct) && optional(value.resets_at, isText);
 const isAccount = account => account && typeof account === 'object' && !Array.isArray(account)
   && isText(account.provider) && ['label', 'home', 'id', 'error', 'error_kind', 'checked_at'].every(key => optional(account[key], isText))
   && optional(account.five_hour, isWindow) && optional(account.weekly, isWindow)
-  && optional(account.coupons, coupons => typeof coupons === 'object' && optional(coupons.available, Number.isFinite));
+  && optional(account.coupons, coupons => typeof coupons === 'object' && !Array.isArray(coupons)
+    && optional(coupons.available, Number.isFinite) && optional(coupons.next_expires_at, isText));
 const validAccounts = accounts => Array.isArray(accounts) && accounts.every(isAccount);
 
 const sameAccount = (a, b) => a.provider === b.provider && a.home === b.home && a.id === b.id;
