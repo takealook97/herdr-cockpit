@@ -73,3 +73,28 @@ test('lastModel drops terminals missing from a successful snapshot but keeps fai
   local = []; remoteFails = true; h.now = 3000; h.refresh(); await h.tick();
   assert.deepEqual(Object.keys(h.tree.lastModel), ['remote/r1']);
 });
+
+test('review: real helper at does not shadow numeric snapshot at', async () => {
+  const h = setup({ machineNames: [], now: 4242, execute: () => Promise.resolve({
+    code: 0, stdout: '{"at":"2026-12-10T00:00:00Z","runs":[],"terminals":[]}'
+  }) });
+  await h.tick();
+  assert.equal(h.shared.get('hud.panes.local').at, 4242);
+});
+
+test('review: surface helper error on a failed local poll', async () => {
+  const h = setup({ machineNames: [], execute: () => Promise.resolve({
+    code: 0, stdout: '{"error":"cannot read runs","runs":[],"terminals":[]}'
+  }) });
+  await h.tick();
+  assert.equal(h.tree.orchError, 'cannot read runs');
+});
+
+test('review: removed machines do not leak lastModel entries', async () => {
+  const h = setup({ execute: () => Promise.resolve(hud()) });
+  await h.tick();
+  assert.ok(h.tree.lastModel['remote/t1']);
+  h.machineNames = []; h.now = 3000; h.refresh(); await h.tick();
+  assert.equal(h.tree.hub.snapshots.has('remote'), false);
+  assert.equal(h.tree.lastModel['remote/t1'], undefined);
+});

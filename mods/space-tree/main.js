@@ -102,6 +102,8 @@ export default class SpaceTree extends Plumbing {
       if (r.code !== 0) throw new Error(`exit code ${r.code}`);
       let data;
       try { data = JSON.parse(r.stdout); } catch { throw new Error("invalid JSON"); }
+      if (!data || typeof data !== "object") throw new Error("bad hud data");
+      if (typeof data.error === "string" && data.error) throw new Error(data.error);
       if (data.error || !Array.isArray(data.runs) || !Array.isArray(data.terminals)) throw new Error("bad hud data");
       const observed = new Map(panes().map(p => [p.terminal, p.program?.key]));
       const qualify = id => !id || !machine || id.includes("/") ? id : `${machine}/${id}`;
@@ -127,7 +129,7 @@ export default class SpaceTree extends Plumbing {
     this.lastSuccess.set(machine, at);
     if (machine != null) return;
     this.orchError = null;
-    setShared("hud.panes.local", { at, ...data });
+    setShared("hud.panes.local", { ...data, at });
   }
 
   recordFailure(machine, reason) {
@@ -149,10 +151,11 @@ export default class SpaceTree extends Plumbing {
   // Keep remembered models only for terminals in their machine's latest successful snapshot.
   pruneLastModel(names, results, data) {
     const polled = new Set(names.filter((_, i) => results[i]));
+    const known = new Set(names);
     const present = new Set([...data.terminals.map(t => t.address), ...data.runs.flatMap(run => (run.workers ?? []).map(w => w.terminal))]);
     const machineOf = key => key.includes("/") ? key.slice(0, key.indexOf("/")) : null;
     this.lastModel = Object.fromEntries(Object.entries(this.lastModel)
-      .filter(([key]) => present.has(key) || !polled.has(machineOf(key))));
+      .filter(([key]) => present.has(key) || (known.has(machineOf(key)) && !polled.has(machineOf(key)))));
   }
 
   applyOrch(cx, names, results, token) {

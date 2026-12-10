@@ -77,3 +77,12 @@ test('pruneGit drops git, checked and unsure entries for paths no longer in use'
   assert.deepEqual(Object.keys(h.view.checked), [kept]);
   assert.deepEqual([...h.view.unsure], [kept]);
 });
+
+test('review: malformed machine list retains previous valid list', async () => {
+  const h = setup(); await h.flush();
+  h.view.machines = [{name: 'old'}];
+  h.hcReply = { code: 0, stdout: '{}' };
+  h.view.refreshMachines(h.cx); await h.flush();
+  assert.deepEqual(h.view.machines, [{name: 'old'}]);
+  assert.ok(h.view.machinesError);
+});

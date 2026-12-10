@@ -419,3 +419,36 @@ test('N1: Report clicked during the hub close write is applied right after it wi
   assert.equal(h.writes.length, writes);
   assert.equal(lastSelect(h), 'report-view'); assert.equal(tabsState(h), 'layout.show');
 });
+
+test('review: failure follows attempted grid rather than the next grid', async () => {
+  const h = setup(); await h.flush(); h.view.open(h.cx); await h.flush();
+  const add = async n => {
+    h.panes.push({ pane: 'p'+n, tab: 'tb', terminal: 't'+n });
+    h.hud.terminals.push({address: 't'+n});
+    h.tree.refreshOrch(h.cx); await h.flush();
+  };
+  await add(2);
+  let release; h.waitWrite = new Promise(r => { release = r; });
+  h.view.sync(h.cx); h.tick(500); await Promise.resolve();
+  assert.equal(h.writes.length, 2);
+  void add(3); await new Promise(resolve => setImmediate(resolve));
+  h.failWrite = true; release(); await new Promise(resolve => setImmediate(resolve));
+  h.failWrite = false; h.now = 1000; h.view.sync(h.cx); h.tick(500); await h.flush();
+  assert.equal(h.writes.length, 3);
+});
+
+test('review: returning to a failed signature stays throttled', async () => {
+  const h = setup(); await h.flush(); h.view.open(h.cx); await h.flush();
+  h.failWrite = true;
+  const rebuild = async (at, addresses) => {
+    h.now = at; h.panes = addresses.map(terminal => ({ pane: terminal, tab: 'tb', terminal }));
+    h.hud.terminals = addresses.map(address => ({ address }));
+    h.tree.refreshOrch(h.cx); await h.flush();
+    h.view.sync(h.cx); h.tick(500); await h.flush();
+  };
+  await rebuild(1000, ['t1','t2']);
+  await rebuild(2000, ['t1','t2','t3']);
+  assert.equal(h.writes.length, 3);
+  await rebuild(3000, ['t1','t2']);
+  assert.equal(h.writes.length, 3);
+});

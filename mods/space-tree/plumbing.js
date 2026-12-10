@@ -104,7 +104,7 @@ export default class Spaces extends View {
         const r = await hc(["machine", "ls", "--json"]);
         if (r.code !== 0) throw new Error(`exit code ${r.code}${r.stderr ? `: ${r.stderr.trim()}` : ""}`);
         let list;
-        try { list = JSON.parse(r.stdout).machines ?? []; } catch { throw new Error("invalid JSON"); }
+        try { list = JSON.parse(r.stdout)?.machines; } catch { throw new Error("invalid JSON"); }
         if (!Array.isArray(list)) throw new Error("bad machine list");
         this.machines = list.filter((m) => !m.temporary);
         this.machinesError = null;
