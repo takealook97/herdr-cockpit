@@ -78,12 +78,13 @@ export function isWorkerPane(pane, orchIndex = {}) {
   const labels = labelsOf(pane, orchIndex);
   return labels["orch.worker"] != null || labels["orch.run"] != null;
 }
-// Labels are unknown when the helper's detail lookup failed, or when an agent pane has no helper
-// entry and the snapshot came from a failed or missing poll.
+// Only agent panes on a machine with orch can have unknown labels: the helper's detail lookup failed,
+// or the pane has no helper entry and the snapshot came from a failed or missing poll.
 export function labelsUnknown(pane, orchIndex = {}) {
+  if (!pane.terminal || !orchAvailableFor(pane, orchIndex) || !isAgentPane(pane, orchIndex)) return false;
   const info = orchIndex.terminals?.[pane.terminal];
   if (info) return info.labels_unknown === true;
-  return orchIndex.stale === true && !!pane.terminal && orchAvailableFor(pane, orchIndex) && isAgentPane(pane, orchIndex);
+  return orchIndex.stale === true;
 }
 export const isObserverPane = (pane, orchIndex = {}) =>
   isObserverInfo(orchIndex.terminals?.[pane.terminal] ?? {}) || isObserverInfo(pane);

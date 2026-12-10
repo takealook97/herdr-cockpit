@@ -43,3 +43,35 @@ fi
 		t.Fatalf("omitempty: %s", raw)
 	}
 }
+
+func TestHUDPanesTreatsUnusableDetailRepliesAsUnknown(t *testing.T) {
+	cases := map[string]struct {
+		reply   string
+		unknown bool
+	}{
+		"null":           {`null`, true},
+		"array":          {`[]`, true},
+		"garbage":        {`not json`, true},
+		"empty":          {``, true},
+		"empty object":   {`{}`, false},
+		"empty labels":   {`{"labels":{}}`, false},
+		"labelled reply": {`{"argv":["codex"],"labels":{"orch.worker":"w"}}`, false},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			resetHUDCatalog(t)
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("ORCH_HOME", "")
+			bin := t.TempDir()
+			t.Setenv("PATH", bin)
+			script := "#!/bin/sh\nif [ \"$1\" = ls ]; then\n printf '%s\\n' '{\"terminals\":[{\"address\":\"t1\",\"program\":\"codex\"}]}'\nelse\n printf '%s' '" + tc.reply + "'\nfi\n"
+			if err := os.WriteFile(filepath.Join(bin, "hc"), []byte(script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			out := hudPanes(context.Background())
+			if len(out.Terminals) != 1 || out.Terminals[0].LabelsUnknown != tc.unknown {
+				t.Fatalf("labels_unknown want %v: %+v", tc.unknown, out.Terminals)
+			}
+		})
+	}
+}

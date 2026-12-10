@@ -317,13 +317,13 @@ func hudPanes(ctx context.Context) HUDPanes {
 				if err != nil {
 					return
 				}
-				var detail struct {
+				var detail *struct {
 					Argv   []string          `json:"argv"`
 					Labels map[string]string `json:"labels"`
 					PID    int               `json:"pid"`
 					Cwd    string            `json:"cwd"`
 				}
-				if json.Unmarshal(raw, &detail) == nil {
+				if json.Unmarshal(raw, &detail) == nil && detail != nil {
 					out.Terminals[i].Model, out.Terminals[i].Effort = hudArgvModel(detail.Argv)
 					out.Terminals[i].Labels = detail.Labels
 					out.Terminals[i].Cwd = detail.Cwd

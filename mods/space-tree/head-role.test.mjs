@@ -86,3 +86,20 @@ test("H4: tree rows record whether the pane name came from an alias", () => {
   assert.equal(aliased.name, "head"); assert.equal(aliased.alias, true);
   assert.equal(tree({}).alias, false);
 });
+
+test("H5: labels_unknown only affects agent panes on a machine with orch", () => {
+  const move = (p, index) => canMoveTab({ tab: { id: "tab" }, panes: [p], orchIndex: index, fromSpace: "s", toSpace: "s2" });
+  const vim = [{ address: "t1", program: "vim", labels_unknown: true }];
+  const vimPane = pane("t1", { program: { name: "Vim" } });
+  assert.equal(isHeadPane(vimPane, idx(vim)), false);
+  assert.deepEqual(move(vimPane, idx(vim)), { ok: true });
+  const agent = [{ address: "t1", program: "codex", labels_unknown: true }];
+  const noOrch = orchIndexes({ orch: false, terminals: agent });
+  assert.equal(isHeadPane(pane("t1"), noOrch), false);
+  assert.deepEqual(move(pane("t1"), noOrch), { ok: true });
+  const staleNoOrch = orchIndexes({ orch: false, stale: true, terminals: [] });
+  assert.deepEqual(move(pane("t1", { program: { name: "Codex", agent: true } }), staleNoOrch), { ok: true });
+  const merged = orchIndexes(mergeHuds([{ machine: "box", data: { orch: false, terminals: [{ address: "t2", program: "codex", labels_unknown: true }] } }]));
+  assert.deepEqual(move(pane("box/t2"), merged), { ok: true });
+  assert.equal(move(pane("t1"), idx(agent)).ok, false);
+});
