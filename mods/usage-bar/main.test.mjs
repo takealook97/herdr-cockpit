@@ -1959,3 +1959,14 @@ test('a retained account with its own older error also shows the top-level disco
   h.view.refresh('usage', h.cx); await h.flush();
   assert.equal(card(h, 'claude').style.tooltip, 'HTTP 429 · registry unavailable · updated 13:00');
 });
+
+test('a recovered discovery error is dropped from an errored account tooltip', async () => {
+  const h = clocked(); await h.flush();
+  h.respond(() => reply({ accounts: [], error: 'registry unavailable' }));
+  h.view.clock = () => minutes(5);
+  h.view.refresh('usage', h.cx); await h.flush();
+  assert.equal(card(h, 'claude').style.tooltip, 'Stale reading · registry unavailable · updated 13:00');
+  h.respond(() => reply({ accounts: [{ ...freshUsage(T0).accounts[1], weekly: null, error: 'HTTP 429' }] }));
+  h.view.refresh('usage', h.cx); await h.flush();
+  assert.equal(card(h, 'claude').style.tooltip, 'HTTP 429 · updated 13:00');
+});

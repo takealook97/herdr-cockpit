@@ -643,7 +643,7 @@ const sameAccount = (a, b) => a.provider === b.provider && a.home === b.home && 
 function mergeAccounts(previous, data) {
   const merged = data.accounts.map(account => {
     const prior = previous.find(old => sameAccount(old, account));
-    return account.error && prior ? { ...prior, ...account,
+    return account.error && prior ? { ...prior, ...account, stale_reason: data.error,
       five_hour: account.five_hour ?? prior.five_hour,
       weekly: account.weekly ?? prior.weekly,
       coupons: account.coupons ?? prior.coupons, error_kind: account.error_kind, stale: true,
