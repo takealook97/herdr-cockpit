@@ -217,3 +217,21 @@ test('a throwing hub.stale write keeps the local flags and is retried on the nex
   assert.equal(h.tree.orchStale, false);
   assert.deepEqual(writes, [false]);
 });
+
+test('a failed hub.stale write is reported in hub.lastError and cleared by the next successful write', async () => {
+  const h = setup();
+  const base = h.deps.setShared;
+  let throwOnce = true;
+  h.deps.setShared = (key, value) => {
+    if (key === 'hub.stale' && throwOnce) { throwOnce = false; throw new Error('boom-7f3a'); }
+    return base(key, value);
+  };
+  assert.doesNotThrow(() => h.tree.recordFailure('remote', 'offline'));
+  assert.equal(h.tree.hudStale, true);
+  assert.equal(h.shared.get('hub.lastError'), 'shared state write failed: boom-7f3a');
+  h.tree.pollFailures.delete('remote');
+  h.tree.updateStale();
+  assert.equal(h.tree.hudStale, false);
+  assert.equal(h.shared.get('hub.stale'), false);
+  assert.equal(h.shared.get('hub.lastError'), null);
+});

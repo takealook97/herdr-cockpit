@@ -210,7 +210,14 @@ export default class SpaceTree extends Plumbing {
     this.hudStale = this.pollFailures.size > 0 || this.batchError != null;
     this.orchStale = this.hudStale || !!this.machinesError;
     // A failed shared write must not abort the caller; the next recompute writes again.
-    try { setShared("hub.stale", this.orchStale); } catch {}
+    // Its cause goes to hub.lastError and is cleared once a later write succeeds.
+    try {
+      setShared("hub.stale", this.orchStale);
+      if (this.staleWriteError) { this.staleWriteError = null; setShared("hub.lastError", null); }
+    } catch (e) {
+      this.staleWriteError = `shared state write failed: ${e?.message ?? e}`;
+      try { setShared("hub.lastError", this.staleWriteError); } catch {}
+    }
   }
 
   // Warning text: each failing machine's cause and the age of its last good data.
