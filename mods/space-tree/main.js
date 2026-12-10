@@ -13,6 +13,10 @@ import { menuView } from "./tree-menu.js";
 
 const NEXUS_DIALOG_W = 640, NEXUS_DIALOG_H = 420, NEXUS_HEADER_PX = 26;
 const NEXUS_HEARTBEAT_MS = 2500, NEXUS_OPEN_GRACE_MS = 1500, NEXUS_RECORD_MS = 400;
+// Never throws: a Symbol or a throwing message getter still yields text.
+const describeError = e => {
+  try { return String(e?.message ?? e); } catch { return "unknown error"; }
+};
 const formatAge = ms => {
   const s = Math.max(0, Math.round(ms / 1000));
   return s < 60 ? `${s}s ago` : s < 3600 ? `${Math.floor(s / 60)}m ago` : `${Math.floor(s / 3600)}h ago`;
@@ -81,7 +85,7 @@ export default class SpaceTree extends Plumbing {
       } catch (error) {
         if (this.pollGate.isCurrent(token)) {
           this.batchError = pollFailureReason(error);
-          try { this.updateStale(); setShared("hub.lastError", "poll failed: " + this.batchError); } catch {}
+          try { this.updateStale(); setShared("hub.lastError", this.lastErrorText("poll failed: " + this.batchError)); } catch {}
         }
       } finally {
         this.pollGate.end(token);
@@ -210,14 +214,18 @@ export default class SpaceTree extends Plumbing {
     this.hudStale = this.pollFailures.size > 0 || this.batchError != null;
     this.orchStale = this.hudStale || !!this.machinesError;
     // A failed shared write must not abort the caller; the next recompute writes again.
-    // Its cause goes to hub.lastError and is cleared once a later write succeeds.
+    // Its cause is kept for lastErrorText() and cleared once a later write succeeds.
     try {
       setShared("hub.stale", this.orchStale);
-      if (this.staleWriteError) { this.staleWriteError = null; setShared("hub.lastError", null); }
+      this.staleWriteError = null;
     } catch (e) {
-      this.staleWriteError = `shared state write failed: ${e?.message ?? e}`;
-      try { setShared("hub.lastError", this.staleWriteError); } catch {}
+      this.staleWriteError = "shared state write failed: " + describeError(e);
     }
+  }
+
+  // The only composition of hub.lastError: the poll summary plus any stale-write cause.
+  lastErrorText(summary) {
+    return [summary, this.staleWriteError].filter(Boolean).join("; ");
   }
 
   // Warning text: each failing machine's cause and the age of its last good data.
@@ -265,7 +273,7 @@ export default class SpaceTree extends Plumbing {
     this.batchError = null;
     this.updateStale();
     this.orchLoaded = this.orchLoaded || results.some(Boolean);
-    setShared("hub.lastError", summarizePollFailures(names, this.pollFailures));
+    setShared("hub.lastError", this.lastErrorText(summarizePollFailures(names, this.pollFailures)));
     this.hub.sync(cx);
   }
 

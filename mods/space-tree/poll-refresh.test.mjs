@@ -228,10 +228,74 @@ test('a failed hub.stale write is reported in hub.lastError and cleared by the n
   };
   assert.doesNotThrow(() => h.tree.recordFailure('remote', 'offline'));
   assert.equal(h.tree.hudStale, true);
-  assert.equal(h.shared.get('hub.lastError'), 'shared state write failed: boom-7f3a');
+  assert.equal(h.tree.lastErrorText('remote: offline'), 'remote: offline; shared state write failed: boom-7f3a');
   h.tree.pollFailures.delete('remote');
   h.tree.updateStale();
   assert.equal(h.tree.hudStale, false);
   assert.equal(h.shared.get('hub.stale'), false);
-  assert.equal(h.shared.get('hub.lastError'), null);
+  assert.equal(h.tree.lastErrorText(''), '');
+});
+
+function staleThrows(h, make) {
+  const base = h.deps.setShared;
+  h.deps.setShared = (key, value) => {
+    if (key === 'hub.stale' && h.staleFails) throw make();
+    return base(key, value);
+  };
+}
+
+test('a stale write failing with a Symbol or a throwing message getter does not interrupt the caller', () => {
+  const h = setup();
+  h.staleFails = true;
+  staleThrows(h, () => Symbol('sym-1'));
+  assert.doesNotThrow(() => h.tree.recordFailure('remote', 'offline'));
+  assert.equal(h.tree.staleWriteError, 'shared state write failed: Symbol(sym-1)');
+  staleThrows(h, () => ({ get message() { throw new Error('getter'); } }));
+  assert.doesNotThrow(() => h.tree.updateStale());
+  assert.equal(h.tree.staleWriteError, 'shared state write failed: unknown error');
+});
+
+test('the poll summary does not erase a failed stale write diagnostic', async () => {
+  const h = setup();
+  h.staleFails = true;
+  staleThrows(h, () => new Error('diag-9'));
+  h.refresh(); await finishTick(h);
+  assert.match(h.shared.get('hub.lastError'), /shared state write failed: diag-9/);
+});
+
+test('the batch catch keeps the stale write diagnostic next to the poll failure', async () => {
+  const h = setup();
+  h.staleFails = true;
+  staleThrows(h, () => new Error('diag-b'));
+  h.fail = 'sync';
+  h.refresh(); await finishTick(h);
+  assert.equal(h.shared.get('hub.lastError'), 'poll failed: sync; shared state write failed: diag-b');
+});
+
+test('a later successful stale write does not clear a newer batch error', () => {
+  const h = setup();
+  h.staleFails = true;
+  staleThrows(h, () => new Error('x'));
+  h.tree.updateStale();
+  h.deps.setShared('hub.lastError', 'poll failed: newer');
+  h.staleFails = false;
+  h.tree.updateStale();
+  assert.equal(h.shared.get('hub.lastError'), 'poll failed: newer');
+  assert.equal(h.tree.staleWriteError, null);
+});
+
+test('a rejected hub.lastError write is not reported as a stale write failure', () => {
+  const h = setup();
+  const base = h.deps.setShared;
+  let staleFails = true;
+  h.deps.setShared = (key, value) => {
+    if (key === 'hub.stale' && staleFails) throw new Error('first');
+    if (key === 'hub.lastError') throw new Error('cleanup');
+    return base(key, value);
+  };
+  h.tree.updateStale();
+  staleFails = false;
+  h.tree.updateStale();
+  assert.equal(h.tree.staleWriteError, null);
+  assert.equal(h.shared.get('hub.stale'), false);
 });
