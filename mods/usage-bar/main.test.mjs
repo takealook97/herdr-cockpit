@@ -1904,3 +1904,44 @@ test('Linear pre-write errors skip refresh and the next issue click clears the n
   assert.equal(h.view.linearSnapshot().note.identifier, 'TEST-2');
   assert.equal(linearCalls(h).some(args => args.includes('--refresh')), false);
 });
+
+test('malformed account entries keep the previous snapshot like bad JSON', async () => {
+  const bad = [
+    { accounts: [{}] },
+    { accounts: [{ ...freshUsage(T0).accounts[1], label: 42 }] },
+    { accounts: [null] },
+    { accounts: [{ ...freshUsage(T0).accounts[1], weekly: { used_pct: 'high' } }] },
+  ];
+  for (const data of bad) {
+    const h = clocked(); await h.flush();
+    h.respond(() => reply(data));
+    h.view.clock = () => minutes(5);
+    h.view.refresh('usage', h.cx); await h.flush();
+    const state = h.view.byMachine[''];
+    assert.equal(state.stale.usage, true);
+    assert.equal(state.usage.accounts.find(account => account.provider === 'claude').weekly.used_pct, 81);
+    assert.doesNotThrow(() => h.view.render(h.cx));
+    assert.ok(text(card(h, 'claude')).includes('81%'));
+  }
+});
+
+test('a retained reading keeps its own time when the errored reply has a zero checked_at', async () => {
+  const h = clocked(); await h.flush();
+  h.respond(() => reply({ accounts: [{ ...freshUsage(T0).accounts[1], weekly: null,
+    checked_at: '0001-01-01T00:00:00Z', error: 'HTTP 503' }] }));
+  h.view.clock = () => minutes(5);
+  h.view.refresh('usage', h.cx); await h.flush();
+  const claude = card(h, 'claude');
+  assert.equal(claude.nodes[0].style.opacity, 1);
+  assert.equal(claude.style.tooltip, 'HTTP 503 · updated 13:00');
+});
+
+test('accounts retained because of a top-level error show that error in the tooltip', async () => {
+  const h = clocked(); await h.flush();
+  h.respond(() => reply({ accounts: [], error: 'registry unavailable' }));
+  h.view.clock = () => minutes(5);
+  h.view.refresh('usage', h.cx); await h.flush();
+  const claude = card(h, 'claude');
+  assert.equal(claude.nodes[0].style.opacity, 1);
+  assert.equal(claude.style.tooltip, 'Stale reading · registry unavailable · updated 13:00');
+});

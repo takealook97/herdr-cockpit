@@ -486,7 +486,7 @@ export default class UsageBar extends View {
         const data = JSON.parse(result.stdout);
         if (!data || (kind === 'sys'
           ? !['cpu_pct', 'mem_used_bytes', 'mem_total_bytes'].every(field => Number.isFinite(data[field])) || data.mem_total_bytes <= 0
-          : !Array.isArray(data.accounts))) throw new Error('invalid hud data');
+          : !validAccounts(data.accounts))) throw new Error('invalid hud data');
         if (kind !== 'sys') data.accounts = mergeAccounts(state.usage?.accounts ?? [], data);
         const before = kind === 'sys' ? sysSignature(state.sys, state.stale.sys) : null;
         state[kind] = data;
@@ -625,6 +625,16 @@ function sysSignature(sys, stale) {
     (sys.mem_used_bytes / 2 ** 30).toFixed(0), stale].join('|');
 }
 
+const isText = value => typeof value === 'string';
+const optional = (value, test) => value === undefined || value === null || test(value);
+const isWindow = value => value && typeof value === 'object' && !Array.isArray(value)
+  && optional(value.used_pct, Number.isFinite) && optional(value.resets_at, isText);
+const isAccount = account => account && typeof account === 'object' && !Array.isArray(account)
+  && isText(account.provider) && ['label', 'home', 'id', 'error', 'error_kind', 'checked_at'].every(key => optional(account[key], isText))
+  && optional(account.five_hour, isWindow) && optional(account.weekly, isWindow)
+  && optional(account.coupons, coupons => typeof coupons === 'object' && optional(coupons.available, Number.isFinite));
+const validAccounts = accounts => Array.isArray(accounts) && accounts.every(isAccount);
+
 const sameAccount = (a, b) => a.provider === b.provider && a.home === b.home && a.id === b.id;
 
 // An errored account keeps its prior readings. When the whole reply reports an error,
@@ -635,12 +645,17 @@ function mergeAccounts(previous, data) {
     return account.error && prior ? { ...prior, ...account,
       five_hour: account.five_hour ?? prior.five_hour,
       weekly: account.weekly ?? prior.weekly,
-      coupons: account.coupons ?? prior.coupons, error_kind: account.error_kind, stale: true } : account;
+      coupons: account.coupons ?? prior.coupons, error_kind: account.error_kind, stale: true,
+      checked_at: account.weekly ? readingTimeOf(account, prior) : prior.checked_at } : account;
   });
   if (!data.error) return merged;
   const omitted = previous.filter(old => !merged.some(account => sameAccount(old, account)));
-  return [...merged, ...omitted.map(account => ({ ...account, stale: true }))];
+  return [...merged, ...omitted.map(account => ({ ...account, stale: true, stale_reason: data.error }))];
 }
+
+// A fresh reading brings its own time; otherwise the retained one keeps the time it was read.
+const readingTimeOf = (account, prior) => (Number.isFinite(new Date(account.checked_at).getTime())
+  && new Date(account.checked_at).getTime() > 0 ? account.checked_at : prior.checked_at);
 
 function sysDimmed(state, now) {
   if (!state.sys) return state.stale.sys;
