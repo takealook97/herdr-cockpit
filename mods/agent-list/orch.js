@@ -23,7 +23,7 @@ const isRecord = (v) => v !== null && typeof v === "object" && !Array.isArray(v)
 // True only when the payload and every row workerIndex reads are well formed.
 export function validOrchPayload(data) {
   if (!isRecord(data) || "error" in data || !Array.isArray(data.runs) || !Array.isArray(data.terminals)) return false;
-  const runsOk = data.runs.every((run) => isRecord(run) && (run.workers === undefined || (Array.isArray(run.workers) && run.workers.every(isRecord))));
+  const runsOk = data.runs.every((run) => isRecord(run) && Array.isArray(run.workers) && (run.head_terminal === undefined || typeof run.head_terminal === "string") && run.workers.every((w) => isRecord(w) && typeof w.terminal === "string"));
   const terminalsOk = data.terminals.every((t) => isRecord(t) && typeof t.address === "string" && (t.labels == null || isRecord(t.labels)));
   return runsOk && terminalsOk;
 }

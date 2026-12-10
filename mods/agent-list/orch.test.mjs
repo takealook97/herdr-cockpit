@@ -50,10 +50,13 @@ test('validOrchPayload accepts well-formed payloads and rejects invalid rows', (
   const ok = { runs: [{ head_terminal: 'h', workers: [{ terminal: 't1', status: 'done' }] }], terminals: [{ address: 't2', labels: { 'hub.observer': 'h' } }, { address: 't3' }] };
   assert.equal(validOrchPayload(ok), true);
   assert.equal(validOrchPayload({ runs: [], terminals: [] }), true);
+  assert.equal(validOrchPayload({ runs: [{ head_terminal: '', workers: [{ terminal: '' }] }], terminals: [] }), true);
   const bad = [null, [], 'x', { runs: [] }, { runs: [], terminals: {} }, { error: 'e', runs: [], terminals: [] },
     { runs: [null], terminals: [] }, { runs: [[]], terminals: [] }, { runs: ['x'], terminals: [] },
     { runs: [{ workers: 'x' }], terminals: [] }, { runs: [{ workers: [null] }], terminals: [] },
     { runs: [], terminals: [null] }, { runs: [], terminals: [{}] }, { runs: [], terminals: [{ address: 5 }] },
-    { runs: [], terminals: [{ address: 't', labels: 'x' }] }];
+    { runs: [], terminals: [{ address: 't', labels: 'x' }] },
+    { runs: [{}], terminals: [] }, { runs: [{ head_terminal: 'h', workers: [{ terminal: 42, status: 'prompted' }] }], terminals: [] },
+    { runs: [{ head_terminal: 5, workers: [] }], terminals: [] }, { runs: [{ workers: [{}] }], terminals: [] }];
   for (const data of bad) assert.equal(validOrchPayload(data), false, JSON.stringify(data));
 });

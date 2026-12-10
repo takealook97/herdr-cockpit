@@ -119,7 +119,7 @@ test('a fresh shared value with an invalid payload falls back to the own poll an
 });
 
 test('rows that fail validation keep the previous index and record orchError on both paths', async () => {
-  const rows = [{ runs: [null], terminals: [null] }, { runs: [{ workers: [null] }], terminals: [] }, { runs: [], terminals: [{ address: 5 }] }];
+  const rows = [{ runs: [null], terminals: [null] }, { runs: [{ workers: [null] }], terminals: [] }, { runs: [], terminals: [{ address: 5 }] }, { runs: [{}], terminals: [] }, { runs: [{ head_terminal: 'head', workers: [{ terminal: 42, status: 'prompted' }] }], terminals: [] }];
   for (const data of rows) {
     const h = harness({ code: 0, stdout: JSON.stringify(data) });
     h.view.applyOrch(good, h.cx); const previous = h.view.orch;
