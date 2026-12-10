@@ -452,3 +452,28 @@ test('review: returning to a failed signature stays throttled', async () => {
   await rebuild(3000, ['t1','t2']);
   assert.equal(h.writes.length, 3);
 });
+
+const renameTab = (h, name) => { h.spaces[0].tabs[0].name = name; };
+const syncTo = async (h, at, name) => { h.now = at; renameTab(h, name); h.view.sync(h.cx); await h.flush(); };
+
+test('review: a pending rebuild never rewrites a grid that is still cooling down', async () => {
+  const h = setup(); await h.flush(); h.view.open(h.cx); await h.flush();
+  h.failWrite = true;
+  for (const [at, name] of [[1000, 'A'], [2000, 'B']]) { await syncTo(h, at, name); h.tick(500); await h.flush(); }
+  const before = h.writes.length;
+  await syncTo(h, 3000, 'C');
+  await syncTo(h, 3250, 'A');
+  h.now = 3500; h.tick(500); await h.flush();
+  assert.equal(h.writes.length, before, 'grid A failed 2.5 s ago and must wait');
+});
+
+test('review: failure history inside the cooldown survives more than eight grids', async () => {
+  const h = setup(); await h.flush(); h.view.open(h.cx); await h.flush();
+  h.failWrite = true;
+  const notes = () => h.calls.filter(c => c.notify).length;
+  for (let i = 0; i < 9; i++) { await syncTo(h, i * 550, 'grid' + i); h.tick(500); await h.flush(); }
+  const writes = h.writes.length, noted = notes();
+  await syncTo(h, 5500, 'grid0'); h.tick(500); await h.flush();
+  assert.equal(h.writes.length, writes, 'grid0 failed at 0 ms and is retried only after 10 s');
+  assert.equal(notes(), noted);
+});

@@ -11,7 +11,6 @@ function setLayout(tree) {
     if (result.code !== 0) throw new Error(result.stderr?.trim() || `layout.set exited ${result.code}`);
   });
 }
-const MAX_FAILURES = 8;
 // A grid whose write failed is retried at most this often; a changed grid is tried at once.
 const HUB_RETRY_MS = 10000;
 const reportError = error => notify({ title: 'hub', body: String(error?.message ?? error), level: 'error', timeout: 6000 });
@@ -90,16 +89,25 @@ export default class Hub {
       this.rebuildTimer?.cancel(); this.pendingSignature = null; return;
     }
     if (signature === this.pendingSignature) return;
-    const failure = this.failures.get(signature);
-    if (failure && Date.now() - failure.at < HUB_RETRY_MS) return;
+    if (this.coolingDown(signature)) return;
     this.rebuildTimer?.cancel(); this.pendingSignature = signature;
-    this.rebuildTimer = cx.timer.after(500, cx => { this.pendingSignature = null; this.apply(cx); });
+    this.rebuildTimer = cx.timer.after(500, cx => {
+      this.pendingSignature = null;
+      // The grid can have changed since scheduling; the write uses the current one, so check that one.
+      if (this.coolingDown(this.gridSignature())) return;
+      this.apply(cx);
+    });
   }
-  // Per-signature failure memory, bounded to the most recent few grids.
+  coolingDown(signature) {
+    const failure = this.failures.get(signature);
+    return !!failure && Date.now() - failure.at < HUB_RETRY_MS;
+  }
+  // Per-signature failure memory; entries are dropped only once their cooldown has passed.
   recordFailure(signature) {
+    const now = Date.now();
     this.failures.delete(signature);
-    this.failures.set(signature, { at: Date.now(), notified: true });
-    while (this.failures.size > MAX_FAILURES) this.failures.delete(this.failures.keys().next().value);
+    for (const [key, failure] of this.failures) if (now - failure.at >= HUB_RETRY_MS) this.failures.delete(key);
+    this.failures.set(signature, { at: now, notified: true });
   }
   apply(cx, focusAddress) {
     this.rebuildTimer?.cancel(); this.pendingSignature = null;
