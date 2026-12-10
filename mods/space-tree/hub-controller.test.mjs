@@ -13,7 +13,8 @@ function setup() {
   h.panes = [{ pane: 'p', tab: 'tb', terminal: 't1', status: 'working' }];
   h.terminals = [{ address: 't1' }]; h.hud = { runs: [], terminals: [{ address: 't1' }] };
   h.focus = 't1'; h.writes = [];
-  const deps = { ...h.deps, ...model, ...poll, focused: () => ({ terminal: h.focus }),
+  h.now = 0;
+  const deps = { ...h.deps, ...model, ...poll, Date: { now: () => h.now }, focused: () => ({ terminal: h.focus }),
     layout: () => layout, spaces: () => h.spaces, panes: () => h.panes, terminals: () => h.terminals,
     machines: () => [], nextCommand: () => new Promise(resolve => { h.command = resolve; }),
     exec: async (command, args) => {
@@ -370,9 +371,29 @@ test('N2: a failed rebuild of an already open hub keeps hub.open and retries on 
   assert.equal(h.shared.get('hub.open'), true);
   assert.equal(lastSelect(h), 'hub-view');
   h.failWrite = false;
+  h.now = 10000;
   h.view.sync(h.cx); h.tick(500); await h.flush();
   assert.equal(h.writes.length, before + 2);
   assert.equal(h.shared.get('hub.open'), true);
+});
+
+test('a failing rebuild retries the same grid at most every 10 s and notifies once', async () => {
+  const h = setup(); await h.flush(); h.view.open(h.cx, 't1'); await h.flush();
+  h.panes.push({ pane: 'p2', tab: 'tb', terminal: 't2' }); h.hud.terminals.push({ address: 't2' });
+  h.tree.refreshOrch(h.cx); await h.flush();
+  h.failWrite = true; const before = h.writes.length, notes = () => h.calls.filter(c => c.notify).length;
+  const notesBefore = notes();
+  for (let at = 0; at <= 5000; at += 500) { h.now = at; h.view.sync(h.cx); h.tick(500); await h.flush(); }
+  assert.equal(h.writes.length, before + 1);
+  assert.equal(notes(), notesBefore + 1);
+  h.now = 10600; h.view.sync(h.cx); h.tick(500); await h.flush();
+  assert.equal(h.writes.length, before + 2);
+  assert.equal(notes(), notesBefore + 1, 'same failed grid is not announced again');
+  h.panes.push({ pane: 'p3', tab: 'tb', terminal: 't3' }); h.hud.terminals.push({ address: 't3' });
+  h.tree.refreshOrch(h.cx); await h.flush();
+  h.now = 11000; h.view.sync(h.cx); h.tick(500); await h.flush();
+  assert.equal(h.writes.length, before + 3, 'a changed grid retries at once');
+  assert.equal(notes(), notesBefore + 2);
 });
 
 test('N1: Report clicked during a rebuild write is applied right after the write with no extra write', async () => {
@@ -397,4 +418,62 @@ test('N1: Report clicked during the hub close write is applied right after it wi
   release(); await h.flush();
   assert.equal(h.writes.length, writes);
   assert.equal(lastSelect(h), 'report-view'); assert.equal(tabsState(h), 'layout.show');
+});
+
+test('review: failure follows attempted grid rather than the next grid', async () => {
+  const h = setup(); await h.flush(); h.view.open(h.cx); await h.flush();
+  const add = async n => {
+    h.panes.push({ pane: 'p'+n, tab: 'tb', terminal: 't'+n });
+    h.hud.terminals.push({address: 't'+n});
+    h.tree.refreshOrch(h.cx); await h.flush();
+  };
+  await add(2);
+  let release; h.waitWrite = new Promise(r => { release = r; });
+  h.view.sync(h.cx); h.tick(500); await Promise.resolve();
+  assert.equal(h.writes.length, 2);
+  void add(3); await new Promise(resolve => setImmediate(resolve));
+  h.failWrite = true; release(); await new Promise(resolve => setImmediate(resolve));
+  h.failWrite = false; h.now = 1000; h.view.sync(h.cx); h.tick(500); await h.flush();
+  assert.equal(h.writes.length, 3);
+});
+
+test('review: returning to a failed signature stays throttled', async () => {
+  const h = setup(); await h.flush(); h.view.open(h.cx); await h.flush();
+  h.failWrite = true;
+  const rebuild = async (at, addresses) => {
+    h.now = at; h.panes = addresses.map(terminal => ({ pane: terminal, tab: 'tb', terminal }));
+    h.hud.terminals = addresses.map(address => ({ address }));
+    h.tree.refreshOrch(h.cx); await h.flush();
+    h.view.sync(h.cx); h.tick(500); await h.flush();
+  };
+  await rebuild(1000, ['t1','t2']);
+  await rebuild(2000, ['t1','t2','t3']);
+  assert.equal(h.writes.length, 3);
+  await rebuild(3000, ['t1','t2']);
+  assert.equal(h.writes.length, 3);
+});
+
+const renameTab = (h, name) => { h.spaces[0].tabs[0].name = name; };
+const syncTo = async (h, at, name) => { h.now = at; renameTab(h, name); h.view.sync(h.cx); await h.flush(); };
+
+test('review: a pending rebuild never rewrites a grid that is still cooling down', async () => {
+  const h = setup(); await h.flush(); h.view.open(h.cx); await h.flush();
+  h.failWrite = true;
+  for (const [at, name] of [[1000, 'A'], [2000, 'B']]) { await syncTo(h, at, name); h.tick(500); await h.flush(); }
+  const before = h.writes.length;
+  await syncTo(h, 3000, 'C');
+  await syncTo(h, 3250, 'A');
+  h.now = 3500; h.tick(500); await h.flush();
+  assert.equal(h.writes.length, before, 'grid A failed 2.5 s ago and must wait');
+});
+
+test('review: failure history inside the cooldown survives more than eight grids', async () => {
+  const h = setup(); await h.flush(); h.view.open(h.cx); await h.flush();
+  h.failWrite = true;
+  const notes = () => h.calls.filter(c => c.notify).length;
+  for (let i = 0; i < 9; i++) { await syncTo(h, i * 550, 'grid' + i); h.tick(500); await h.flush(); }
+  const writes = h.writes.length, noted = notes();
+  await syncTo(h, 5500, 'grid0'); h.tick(500); await h.flush();
+  assert.equal(h.writes.length, writes, 'grid0 failed at 0 ms and is retried only after 10 s');
+  assert.equal(notes(), noted);
 });

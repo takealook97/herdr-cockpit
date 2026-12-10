@@ -63,7 +63,7 @@ test('a never-settling remote exec is never overlapped, even after 45 seconds', 
     h.refresh(); await finishTick(h);
   }
   assert.equal(h.execs.filter(on => on === 'remote').length, 1);
-  assert.match(h.shared.get('hub.lastError'), /remote: previous poll still running/);
+  assert.match(h.shared.get('hub.lastError'), /remote: timed out/);
   assert.equal(h.shared.get('hub.stale'), true);
   assert.deepEqual(h.errors, []);
 });

@@ -6,6 +6,12 @@ import * as model from './hub-model.js';
 import * as poll from './poll.js';
 import { buildTree, assignSectionColors, machineId, rowId } from './model.js';
 
+// Heartbeat checks compare against Date.now; pin it so slow machines cannot cross the 2.5 s window.
+const atFixedNow = fn => async () => {
+  const realNow = Date.now; Date.now = () => 10000;
+  try { await fn(); } finally { Date.now = realNow; }
+};
+
 function setup(existing) {
   const h = existing ?? host(); h.overlays = [];
   const deps = { ...h.deps, ...model, ...poll, spaces: () => [], panes: () => [], terminals: () => [], machines: () => [],
@@ -66,37 +72,37 @@ test('nexus-listen when closed opens without focusing, then sends one record tog
   assert.deepEqual(h.calls.filter(c => c.run), []);
 });
 
-test('nexus-listen when open in claude mode sends the record toggle instead of closing', async () => {
+test('nexus-listen when open in claude mode sends the record toggle instead of closing', atFixedNow(async () => {
   const h = setupVoice({ mode: 'claude', terminal: 't9' });
   h.shared.set('nexus.heartbeat', Date.now()); h.shared.set('nexus.overlayId', 'ov1'); h.shared.set('nexus.mode', 'claude');
   h.tree.toggleNexus(true); await settle();
   assert.deepEqual(ensure.args.slice(-3), ['nexus', 'voice', 'record']);
   assert.equal(h.overlays.length, 0);
-});
+}));
 
-test('a failed voice key reports an error toast', async () => {
+test('a failed voice key reports an error toast', atFixedNow(async () => {
   const h = setupVoice({ action: 'error', error: 'no terminal' });
   h.shared.set('nexus.heartbeat', Date.now()); h.shared.set('nexus.mode', 'claude');
   h.tree.toggleNexus(true); await settle();
   assert.match(h.calls.find(c => c.notify).notify.body, /no terminal/);
-});
+}));
 
-test('nexus when open closes the dialog by overlayId and does not run ensure', () => {
+test('nexus when open closes the dialog by overlayId and does not run ensure', atFixedNow(() => {
   const h = setupVoice({ mode: 'claude', terminal: 't9' }); ensure.args = null;
   h.shared.set('nexus.heartbeat', Date.now()); h.shared.set('nexus.overlayId', 'ovX'); h.shared.set('nexus.mode', 'claude');
   h.tree.toggleNexus(false);
   assert.deepEqual(h.overlays, [['close', 'ovX']]);
   assert.equal(ensure.args, null);
-});
+}));
 
-test('a stale heartbeat counts as closed: nexus opens instead of closing', async () => {
+test('a stale heartbeat counts as closed: nexus opens instead of closing', atFixedNow(async () => {
   const h = setupVoice({ mode: 'claude', terminal: 't9' });
   h.shared.set('nexus.heartbeat', Date.now() - 2600); h.shared.set('nexus.overlayId', 'old');
   h.tree.toggleNexus(false); await settle();
   assert.deepEqual(h.overlays.map(o => o[0]), ['open']);
-});
+}));
 
-test('nexus-listen in apple mode toggles the mic while the bar is open; nexus closes it', () => {
+test('nexus-listen in apple mode toggles the mic while the bar is open; nexus closes it', atFixedNow(() => {
   const h = setupVoice({ mode: 'apple' });
   h.shared.set('nexus.heartbeat', Date.now()); h.shared.set('nexus.overlayId', 'ovA'); h.shared.set('nexus.mode', 'apple');
   h.tree.toggleNexus(true); h.tree.toggleNexus(true);
@@ -104,7 +110,7 @@ test('nexus-listen in apple mode toggles the mic while the bar is open; nexus cl
   assert.deepEqual(h.overlays, []);
   h.tree.toggleNexus(false);
   assert.deepEqual(h.overlays, [['close', 'ovA']]);
-});
+}));
 
 test('a second nexus press while ensure is pending cancels that open', async () => {
   const h = setupVoice({ mode: 'claude', terminal: 't9' });

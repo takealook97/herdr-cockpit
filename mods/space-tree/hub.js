@@ -11,12 +11,14 @@ function setLayout(tree) {
     if (result.code !== 0) throw new Error(result.stderr?.trim() || `layout.set exited ${result.code}`);
   });
 }
+// A grid whose write failed is retried at most this often; a changed grid is tried at once.
+const HUB_RETRY_MS = 10000;
 const reportError = error => notify({ title: 'hub', body: String(error?.message ?? error), level: 'error', timeout: 6000 });
 
 export default class Hub {
   init(_p, cx) {
     this.cx = cx;
-    this.snapshots = new Map(); this.heads = []; this.signature = '';
+    this.snapshots = new Map(); this.failures = new Map(); this.heads = []; this.signature = '';
     this.zoomed = null; this.request = 0;
     this.appliedChild = 'work-normal'; this.reportBeforeOpen = false;
     cx.timer.every(250, cx => this.sync(cx));
@@ -87,8 +89,25 @@ export default class Hub {
       this.rebuildTimer?.cancel(); this.pendingSignature = null; return;
     }
     if (signature === this.pendingSignature) return;
+    if (this.coolingDown(signature)) return;
     this.rebuildTimer?.cancel(); this.pendingSignature = signature;
-    this.rebuildTimer = cx.timer.after(500, cx => { this.pendingSignature = null; this.apply(cx); });
+    this.rebuildTimer = cx.timer.after(500, cx => {
+      this.pendingSignature = null;
+      // The grid can have changed since scheduling; the write uses the current one, so check that one.
+      if (this.coolingDown(this.gridSignature())) return;
+      this.apply(cx);
+    });
+  }
+  coolingDown(signature) {
+    const failure = this.failures.get(signature);
+    return !!failure && Date.now() - failure.at < HUB_RETRY_MS;
+  }
+  // Per-signature failure memory; entries are dropped only once their cooldown has passed.
+  recordFailure(signature) {
+    const now = Date.now();
+    this.failures.delete(signature);
+    for (const [key, failure] of this.failures) if (now - failure.at >= HUB_RETRY_MS) this.failures.delete(key);
+    this.failures.set(signature, { at: now, notified: true });
   }
   apply(cx, focusAddress) {
     this.rebuildTimer?.cancel(); this.pendingSignature = null;
@@ -99,6 +118,7 @@ export default class Hub {
     if (this.writing) return;
     this.writing = true;
     cx.spawn(async cx => {
+      let attempted = null;
       try {
         let applied;
         do {
@@ -107,13 +127,13 @@ export default class Hub {
           const tree = plainLayout();
           if (!findNode(tree, 'work-stack') || !findNode(tree, 'hub-grid')) throw new Error('Hub requires the cockpit work-stack layout.');
           const signature = this.gridSignature(), focusedAddress = this.focusedAddress;
-          this.writingSignature = signature;
+          this.writingSignature = signature; attempted = signature;
           const next = withStackActive(replaceNode(tree, 'hub-grid', gridFor(this.heads, this.zoomed, focusedAddress)), 'work-stack', this.wantChild());
           await setLayout(next);
           this.opening = false;
           if (this.closed) break;
           if (applied !== this.request) continue;
-          this.signature = signature; this.appliedFocus = focusedAddress;
+          this.signature = signature; this.appliedFocus = focusedAddress; this.failures.delete(signature);
           // Flags may have changed while the write was in flight; select what they say now.
           const child = this.wantChild(), open = child === 'hub-view';
           this.showChild(child);
@@ -127,7 +147,9 @@ export default class Hub {
           }
         } while (applied !== this.request);
       } catch (error) {
-        this.signature = ''; reportError(error);
+        const failedSignature = attempted ?? this.gridSignature();
+        if (!this.failures.has(failedSignature)) reportError(error);
+        this.signature = ''; this.recordFailure(failedSignature);
         // Only the first write of a closed-to-open transition rolls back; a failed rebuild of an open hub just retries.
         if (this.opening && this.active()) { setShared('hub.open', false); setShared('report.open', this.reportBeforeOpen); this.zoomed = null; }
         this.opening = false;
