@@ -481,6 +481,7 @@ func hudCachedUsage(ctx context.Context, accounts []HUDAccount, age time.Duratio
 
 // hudCachedUsageReport also returns a warning when the cache could not be saved.
 func hudCachedUsageReport(ctx context.Context, accounts []HUDAccount, age time.Duration, refresh bool, fetchers map[string]hudFetchFunc) ([]HUDAccount, string) {
+	snapshotAt := time.Now()
 	cache := hudReadCache()
 	updates := map[string]hudCacheEntry{}
 	out := make([]HUDAccount, len(accounts))
@@ -544,7 +545,9 @@ func hudCachedUsageReport(ctx context.Context, accounts []HUDAccount, age time.D
 				entry.Account.Terminals = []string{}
 				entry.Error = a.Error
 				entry.RetryAt = time.Time{}
-				entry.StartedAt, entry.Status = startedAt, hudErrorStatus(err)
+				// Compare against the cache snapshot, not the attempt start: an
+				// overlapping poll may have stored a newer success since then.
+				entry.StartedAt, entry.Status = snapshotAt, hudErrorStatus(err)
 				var rate *hudRateLimitError
 				if errors.As(err, &rate) {
 					entry.FailAt = time.Time{}

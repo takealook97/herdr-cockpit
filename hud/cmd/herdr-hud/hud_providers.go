@@ -137,8 +137,15 @@ func fetchCodexUsage(ctx context.Context, home string) (HUDAccount, error) {
 			return HUDAccount{}, errors.New("codex app-server write failed")
 		}
 	}
+	return hudCodexReadReply(ctx, stdout)
+}
+
+// hudCodexReadReply scans app-server output for the rate-limit reply. A stream
+// that ends after malformed lines is a bad response, not an untyped failure.
+func hudCodexReadReply(ctx context.Context, stdout io.Reader) (HUDAccount, error) {
 	scanner := bufio.NewScanner(stdout)
 	scanner.Buffer(make([]byte, 4096), 4<<20)
+	malformed := false
 	for scanner.Scan() {
 		var response struct {
 			ID     int             `json:"id"`
@@ -146,6 +153,7 @@ func fetchCodexUsage(ctx context.Context, home string) (HUDAccount, error) {
 			Error  json.RawMessage `json:"error"`
 		}
 		if json.Unmarshal(scanner.Bytes(), &response) != nil {
+			malformed = true
 			continue
 		}
 		if len(response.Error) > 0 && string(response.Error) != "null" {
@@ -157,6 +165,9 @@ func fetchCodexUsage(ctx context.Context, home string) (HUDAccount, error) {
 	}
 	if ctx.Err() != nil {
 		return HUDAccount{}, hudKindErr("timeout", "codex usage timed out")
+	}
+	if malformed {
+		return HUDAccount{}, hudKindErr("bad_response", "invalid codex app-server output")
 	}
 	return HUDAccount{}, errors.New("codex app-server stopped without usage")
 }
@@ -231,13 +242,12 @@ const hudClaudeKeychainService = "Claude Code-credentials"
 // hudClaudeUsageURL is a test seam; tests point it at a local server.
 var hudClaudeUsageURL = "https://api.anthropic.com/api/oauth/usage?cedar_ember=1&skip_spend=1"
 
-// hudReadKind gives the error_kind of a body read failure: a deadline is a timeout,
-// anything else a bad response.
-func hudReadKind(ctx context.Context) string {
-	if ctx.Err() != nil {
-		return "timeout"
-	}
-	return "bad_response"
+// hudReadKind gives the error_kind of a body read failure: a context deadline or
+// a transport timeout (client timeout, net.Error) is a timeout; any other read
+// failure is a transport error. Only a fully read body that fails to parse is a
+// bad response, and the parsers report that themselves.
+func hudReadKind(ctx context.Context, err error) string {
+	return hudTransportKind(ctx, err)
 }
 
 var hudClaudeCurrentUser = user.Current
@@ -338,7 +348,7 @@ func fetchClaudeUsage(ctx context.Context, home string) (HUDAccount, error) {
 	}
 	raw, err := io.ReadAll(io.LimitReader(res.Body, 2<<20))
 	if err != nil {
-		return HUDAccount{}, hudKindErr(hudReadKind(ctx), "claude usage read failed")
+		return HUDAccount{}, hudKindErr(hudReadKind(ctx, err), "claude usage read failed")
 	}
 	return hudParseClaude(raw)
 }

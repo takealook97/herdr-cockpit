@@ -200,9 +200,17 @@ func TestUsageEventLogTransitions(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	key := "claude|/Users/secretperson/.claude-x"
 	now := time.Now()
+	var lastOK time.Time
 	step := func(kind string) {
 		now = now.Add(time.Second)
-		if err := hudMergeCache(map[string]hudCacheEntry{key: hudKindEntry(kind, now)}); err != nil {
+		entry := hudKindEntry(kind, now)
+		if kind == "ok" {
+			lastOK = now
+		} else {
+			// A real failure is built from a snapshot holding the last success.
+			entry.FetchedAt = lastOK
+		}
+		if err := hudMergeCache(map[string]hudCacheEntry{key: entry}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -315,5 +323,112 @@ func TestMergePrunesOldEntries(t *testing.T) {
 	}
 	if _, ok := cache["recent"]; !ok {
 		t.Fatal("recent failure pruned")
+	}
+}
+
+func TestPruneKeepsActive429WithoutOtherTimes(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	now := time.Now()
+	limited := hudCacheEntry{Account: HUDAccount{Error: "HTTP 429", ErrorKind: "rate_limited"}, Error: "HTTP 429", RetryAt: now.Add(time.Minute), Status: 429}
+	if err := hudMergeCache(map[string]hudCacheEntry{"limited": limited}); err != nil {
+		t.Fatal(err)
+	}
+	if err := hudMergeCache(map[string]hudCacheEntry{"other": {FetchedAt: now, StartedAt: now}}); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := hudReadCache()["limited"]; !ok || !got.RetryAt.After(now) {
+		t.Fatalf("active 429 backoff pruned: %+v ok=%v", got, ok)
+	}
+}
+
+func TestPruneKeepsEntryWithRecentRetryAt(t *testing.T) {
+	now := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
+	ancient := now.Add(-40 * 24 * time.Hour)
+	cache := map[string]hudCacheEntry{
+		"recentRetry": {FetchedAt: ancient, RetryAt: now.Add(-time.Hour)},
+		"stale":       {FetchedAt: ancient, RetryAt: ancient},
+	}
+	got := hudPruneCache(cache, now)
+	if _, ok := got["recentRetry"]; !ok {
+		t.Fatal("entry with recent RetryAt pruned")
+	}
+	if _, ok := got["stale"]; ok {
+		t.Fatal("stale entry kept")
+	}
+}
+
+// Polls A and B both read an empty cache. A commits a success; B then fails
+// and merges an update built from its empty snapshot, even when its attempt
+// started after A committed.
+func TestMergeOverlappingFailureKeepsFreshReading(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	key := "claude|/fake"
+	snapshot := time.Now()
+	aDone := snapshot.Add(500 * time.Millisecond)
+	bStart := aDone.Add(500 * time.Millisecond)
+	a := hudCacheEntry{Account: HUDAccount{FiveHour: &HUDWindow{Used: 42}}, FetchedAt: aDone, StartedAt: snapshot}
+	if err := hudMergeCache(map[string]hudCacheEntry{key: a}); err != nil {
+		t.Fatal(err)
+	}
+	b := hudCacheEntry{Account: HUDAccount{Error: "HTTP 500", ErrorKind: "http"}, Error: "HTTP 500", FailAt: bStart.Add(time.Second), StartedAt: bStart}
+	if err := hudMergeCache(map[string]hudCacheEntry{key: b}); err != nil {
+		t.Fatal(err)
+	}
+	got := hudReadCache()[key]
+	if got.Account.FiveHour == nil || got.Account.FiveHour.Used != 42 {
+		t.Fatalf("fresh reading lost: %+v", got)
+	}
+}
+
+// The failure was built from a snapshot that did not contain the stored success,
+// even though that success finished before the snapshot was read.
+func TestMergeFailureKeepsSuccessItDidNotSee(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	key := "claude|/fake"
+	fetched := time.Now()
+	snapshot := fetched.Add(time.Second)
+	if err := hudMergeCache(map[string]hudCacheEntry{key: {Account: HUDAccount{FiveHour: &HUDWindow{Used: 9}}, FetchedAt: fetched, StartedAt: fetched}}); err != nil {
+		t.Fatal(err)
+	}
+	fail := hudCacheEntry{Error: "HTTP 500", FailAt: snapshot.Add(time.Second), StartedAt: snapshot}
+	if err := hudMergeCache(map[string]hudCacheEntry{key: fail}); err != nil {
+		t.Fatal(err)
+	}
+	if got := hudReadCache()[key]; got.Account.FiveHour == nil {
+		t.Fatalf("unseen success lost: %+v", got)
+	}
+}
+
+func TestClaudeBodyTransportTimeoutIsTimeout(t *testing.T) {
+	hudKindFakeKeychain(t)
+	home := hudKindClaudeHome(t, time.Now().Add(time.Hour).UnixMilli())
+	stop := make(chan struct{})
+	hudKindServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(200)
+		_, _ = w.Write([]byte(`{"five_hour":`))
+		w.(http.Flusher).Flush()
+		select {
+		case <-stop:
+		case <-r.Context().Done():
+		}
+	})
+	t.Cleanup(func() { close(stop) })
+	old := http.DefaultClient
+	http.DefaultClient = &http.Client{Timeout: 150 * time.Millisecond}
+	defer func() { http.DefaultClient = old }()
+	_, err := fetchClaudeUsage(context.Background(), home)
+	if kind := hudErrorKind(err); kind != "timeout" {
+		t.Fatalf("kind = %q err = %v", kind, err)
+	}
+}
+
+func TestCodexMalformedThenEOFIsBadResponse(t *testing.T) {
+	_, err := hudCodexReadReply(context.Background(), strings.NewReader("{not-json}\n"))
+	if kind := hudErrorKind(err); kind != "bad_response" {
+		t.Fatalf("kind = %q err = %v", kind, err)
+	}
+	_, err = hudCodexReadReply(context.Background(), strings.NewReader(""))
+	if kind := hudErrorKind(err); kind != "" {
+		t.Fatalf("empty stream kind = %q", kind)
 	}
 }

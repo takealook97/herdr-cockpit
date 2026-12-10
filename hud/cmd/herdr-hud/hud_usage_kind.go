@@ -140,14 +140,17 @@ func hudAppendUsageEvents(events []hudUsageEvent) {
 }
 
 // hudMergeEntry decides whether an update replaces the stored entry: a failure
-// never replaces a success newer than the failed attempt's start, and an older
-// success never replaces a newer one.
+// never replaces a success newer than the failing poll's cache snapshot
+// (StartedAt holds that snapshot time for failures), and an older success never
+// replaces a newer one. A failure also never replaces a success it did not see.
 func hudMergeEntry(stored hudCacheEntry, existed bool, update hudCacheEntry) bool {
 	if !existed || stored.FetchedAt.IsZero() {
 		return true
 	}
 	if update.Error != "" {
-		return !stored.FetchedAt.After(update.StartedAt)
+		// A failure carries the FetchedAt of the snapshot it was built from; a
+		// stored success it never saw must keep its reading and windows.
+		return !stored.FetchedAt.After(update.StartedAt) && !stored.FetchedAt.After(update.FetchedAt)
 	}
 	return !stored.FetchedAt.After(update.FetchedAt)
 }
@@ -156,10 +159,21 @@ func hudPruneCache(cache map[string]hudCacheEntry, now time.Time) map[string]hud
 	out := make(map[string]hudCacheEntry, len(cache))
 	cutoff := now.Add(-hudCacheMaxIdle)
 	for key, e := range cache {
-		if e.FetchedAt.Before(cutoff) && e.FailAt.Before(cutoff) {
+		if hudEntryLatest(e).Before(cutoff) && !e.RetryAt.After(now) {
 			continue
 		}
 		out[key] = e
 	}
 	return out
+}
+
+// hudEntryLatest is the newest of the entry's fetch, failure and retry times.
+func hudEntryLatest(e hudCacheEntry) time.Time {
+	latest := e.FetchedAt
+	for _, t := range []time.Time{e.FailAt, e.RetryAt} {
+		if t.After(latest) {
+			latest = t
+		}
+	}
+	return latest
 }

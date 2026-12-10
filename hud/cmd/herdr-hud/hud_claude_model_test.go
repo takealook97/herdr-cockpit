@@ -582,6 +582,11 @@ func TestHUDClaudeBanner(t *testing.T) {
 }
 
 func TestHUDClaudeStartupBannerFallback(t *testing.T) {
+	// Shell-script fakes can exceed the production deadlines on a loaded machine;
+	// this test checks resolution, not deadlines, so widen both.
+	oldChild := hudClaudeBannerChildTimeout
+	hudClaudeBannerChildTimeout = 10 * time.Second
+	defer func() { hudClaudeBannerChildTimeout = oldChild }()
 	for _, mode := range []string{"head", "argv", "worker", "env-worker", "transcript", "absent", "no-effort", "sonnet-no-effort", "get-failed"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
@@ -636,7 +641,7 @@ func TestHUDClaudeStartupBannerFallback(t *testing.T) {
 				if mode == "worker" {
 					out.Runs = []HUDRun{{Workers: []HUDWorker{{Terminal: "t1", Model: "catalog", Effort: "max"}}}}
 				}
-				hudResolveClaudeModels(context.Background(), &out)
+				hudResolveClaudeModelsWithin(context.Background(), &out, 20*time.Second)
 				wantModel, wantEffort := "opus-5.5", "high"
 				switch mode {
 				case "argv":
