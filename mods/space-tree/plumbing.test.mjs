@@ -100,3 +100,16 @@ test('an unsure path is listed top-level, not nested by its cached repo, and kee
   assert.deepEqual(rows.map(r => [r.w.id, r.tree]), [['s1', null], ['s2', null]]);
   assert.equal(rows[1].g.branch, 'feat');
 });
+
+test('refreshMachines recomputes stale flags on failure and on recovery', async () => {
+  const h = setup(); await h.flush();
+  const seen = [];
+  h.view.updateStale = () => seen.push(h.view.machinesError);
+  h.hcReply = { code: 1, stdout: '', stderr: 'boom' };
+  h.view.refreshMachines(h.cx); await h.flush();
+  h.hcReply = { code: 0, stdout: '{"machines":[]}' };
+  h.view.refreshMachines(h.cx); await h.flush();
+  assert.equal(seen.length, 2);
+  assert.match(seen[0], /boom/);
+  assert.equal(seen[1], null);
+});

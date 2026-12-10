@@ -5,7 +5,7 @@ export function clearDrag(view, cx) {
   view.pressed = null; view.over = null;
   cx.notify();
 }
-const orchPending = view => view.orchStale || !view.orchLoaded;
+const orchPending = view => view.hudStale || !view.orchLoaded;
 const orchWarning = "orch status not loaded yet; try again in a moment";
 function validate(view, source, row, api, spaces = api.spaces()) {
   if (row?.hub || source?.hub) return { ok: false, reason: "Hub is a locked section." };

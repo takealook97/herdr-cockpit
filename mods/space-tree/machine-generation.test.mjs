@@ -155,3 +155,46 @@ test('a fresh view defines both stale flags as false before the first poll compl
   assert.equal(shared['hub.stale'], false);
   assert.equal(tree.orchLoaded, false);
 });
+
+function crossDrop(tree, cx) {
+  const warned = [], ran = [];
+  const spaces = [{ id: 'remote/a', machine: 'remote', tabs: [{ id: 'tab', index: 1 }] }, { id: 'remote/b', machine: 'remote', tabs: [] }];
+  const api = { spaces: () => spaces, panes: () => [{ tab: 'tab', terminal: 'remote/t9' }], warn: r => warned.push(r), run: (...a) => ran.push(a) };
+  beginTabDrag(tree, { id: 'tab', space: 'remote/a' }, cx, api);
+  dropTab(tree, { kind: 'space', id: 'remote/b' }, { ...cx, timer: { after() {} } }, api);
+  return { warned, ran };
+}
+
+function healthy(h) {
+  h.tree.orchLoaded = true;
+  h.tree.orch = { runs: [], terminals: [] };
+  h.tree.pollFailures.clear();
+  h.tree.updateStale();
+}
+
+test('a machine list failure marks the display stale but still lets a tab move', () => {
+  const h = setup(() => new Promise(() => {}));
+  healthy(h);
+  h.tree.machinesError = 'exit code 1'; h.tree.updateStale();
+  assert.equal(h.tree.orchStale, true);
+  assert.equal(h.tree.orchStale, h.tree.staleText() !== '');
+  const { warned, ran } = crossDrop(h.tree, h.cx);
+  assert.deepEqual(warned, []);
+  assert.ok(ran.length > 0);
+  h.tree.machinesError = null; h.tree.updateStale();
+  assert.equal(h.tree.orchStale, false);
+  assert.equal(h.tree.staleText(), '');
+});
+
+test('a HUD failure plus a machine list failure refuses moves with the HUD error', () => {
+  const h = setup(() => new Promise(() => {}));
+  healthy(h);
+  h.tree.machinesError = 'exit code 1'; h.tree.updateStale();
+  h.tree.recordFailure('remote', 'offline');
+  assert.equal(h.tree.orchStale, true);
+  const { warned, ran } = crossDrop(h.tree, h.cx);
+  assert.deepEqual(ran, []);
+  assert.match(warned.join('\n'), /orch status unavailable: .*offline/);
+  h.tree.machinesError = null; h.tree.updateStale();
+  assert.equal(h.tree.orchStale, true);
+});

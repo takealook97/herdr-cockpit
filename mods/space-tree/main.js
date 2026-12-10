@@ -37,6 +37,7 @@ export default class SpaceTree extends Plumbing {
     this.lastModel = {};
     this.lastSuccess = new Map();
     this.orchError = null;
+    this.hudStale = false;
     this.orchStale = false;
     this.batchError = null;
     this.orchLoaded = false;
@@ -201,11 +202,13 @@ export default class SpaceTree extends Plumbing {
     this.updateStale();
   }
 
-  // The only writer of orchStale and hub.stale (after init): both follow the HUD
-  // poll failures staleText() reads. They cover HUD polls only; a machine list
-  // failure stays in machinesError and is shown by the header separately.
+  // The only writer of hudStale, orchStale and hub.stale (after init).
+  // hudStale: HUD poll failures only; the tab-move guard reads it, so a machine
+  // list failure never blocks moves. orchStale and hub.stale drive the display:
+  // hudStale or a machine list error, the same inputs staleText() reads.
   updateStale() {
-    this.orchStale = this.pollFailures.size > 0 || this.batchError != null;
+    this.hudStale = this.pollFailures.size > 0 || this.batchError != null;
+    this.orchStale = this.hudStale || !!this.machinesError;
     setShared("hub.stale", this.orchStale);
   }
 
@@ -507,7 +510,7 @@ export default class SpaceTree extends Plumbing {
       .on_mouse_up("left", (_e, cx) => clearDrag(this, cx))
       .child(h_flex().h(30).flex_none().pl(12).pr(8).items_center().text_color(t.muted)
         .child(div().flex_1().child("Spaces"))
-        .when(this.orchStale || !!this.machinesError, el => el.child(div().text_size(10).text_color(t.dim)
+        .when(this.orchStale, el => el.child(div().text_size(10).text_color(t.dim)
           .tooltip(`herdr-hud unavailable; retaining last data\n${this.staleText()}`).child("⚠")))
         .child(button("expand-all", "chevron-down", "Expand all", (_e, cx) => this.foldAll(false, cx)))
         .child(button("collapse-all", "chevron-up", "Collapse all", (_e, cx) => this.foldAll(true, cx)))

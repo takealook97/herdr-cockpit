@@ -224,7 +224,7 @@ test("a command exception stops the sequence and clears the busy state", () => {
 });
 
 test("drops fail closed before the first orch poll and with stale orch data", () => {
-  for (const flags of [{}, { polling: true }, { orchLoaded: true, orchStale: true }]) {
+  for (const flags of [{}, { polling: true }, { orchLoaded: true, hudStale: true }]) {
     const h = harness(), view = { ...flags, orch: {}, tabDrag: { id: "tb1", space: "sp1" } };
     dropTab(view, { kind: "space", id: "sp2" }, { notify() {} }, h.api);
     assert.deepEqual(h.calls, []);
@@ -323,7 +323,7 @@ test("recovery observes a keep that applies before its dispatch throws", () => {
 
 test('native sibling reorder works offline and for protected sources, while relocation stays guarded', () => {
   const cases = [
-    { flags: {} }, { flags: { orchLoaded: true, orchStale: true } },
+    { flags: {} }, { flags: { orchLoaded: true, hudStale: true } },
     { flags: { orchLoaded: true, orch: { runs: [{ workers: [{ terminal: 't1' }] }] } } },
     { flags: { orchLoaded: true }, panes: [{ tab: 'tb1', terminal: null }] },
     { flags: { orchLoaded: true }, panes: [] },
