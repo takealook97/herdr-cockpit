@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { load } from './host.test.mjs';
 import * as poll from './poll.js';
-import { beginTabDrag } from './drag.js';
+import { beginTabDrag, dropTab } from './drag.js';
 import { mergeHuds } from './hub-model.js';
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
@@ -118,4 +118,40 @@ test('a batch drops an old generation failure when the machine is removed and re
   await Promise.all(h.spawned);
   assert.equal(h.tree.staleText(), '');
   assert.equal(h.tree.orchStale, false);
+});
+
+test('a recovered machine applies its HUD result before lifting stale, so a drop refuses its worker', async () => {
+  const hud = { runs: [{ workers: [{ terminal: 't1' }] }], terminals: [] };
+  const h = setup(() => Promise.resolve({ code: 0, stdout: JSON.stringify(hud) }));
+  h.tree.orchLoaded = true;
+  h.tree.orch = { runs: [], terminals: [] };
+  h.tree.pollFailures.set('remote', 'offline');
+  h.tree.updateStale();
+  const token = h.tree.pollGate.begin();
+  h.tree.syncMachines();
+  assert.equal(await h.tree.pollMachine(h.cx, 'remote', token), true);
+  assert.equal(h.tree.orchStale, false);
+  const warned = [], ran = [];
+  const spaces = [{ id: 'remote/a', machine: 'remote', tabs: [{ id: 'tab', index: 1 }] }, { id: 'remote/b', machine: 'remote', tabs: [] }];
+  const api = { spaces: () => spaces, panes: () => [{ tab: 'tab', terminal: 'remote/t1' }], warn: r => warned.push(r), run: (...a) => ran.push(a) };
+  beginTabDrag(h.tree, { id: 'tab', space: 'remote/a' }, h.cx, api);
+  dropTab(h.tree, { kind: 'space', id: 'remote/b' }, { ...h.cx, timer: { after() {} } }, api);
+  assert.deepEqual(ran, []);
+  assert.match(warned.join('\n'), /Workers are running in this tab/);
+  h.tree.pollGate.end(token);
+});
+
+test('a fresh view defines both stale flags as false before the first poll completes', () => {
+  const shared = {};
+  const Tree = load(new URL('./main.js', import.meta.url), 'SpaceTree', {
+    ...poll, mergeHuds, Date, panes: () => [], exec: () => new Promise(() => {}),
+    setShared: (k, v) => { shared[k] = v; }, machines: () => [], spaces: () => [], props: () => ({}),
+    initRename() {}, createPollGate: poll.createPollGate, Plumbing: class { init() {} }, Hub: class { init() {} }, nextCommand: () => new Promise(() => {}),
+  });
+  const tree = new Tree();
+  const cx = { focus_handle: () => ({ focus() {} }), spawn() {}, notify() {}, timer: { every() {} } };
+  tree.init({}, cx);
+  assert.equal(tree.orchStale, false);
+  assert.equal(shared['hub.stale'], false);
+  assert.equal(tree.orchLoaded, false);
 });

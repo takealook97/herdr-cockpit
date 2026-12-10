@@ -40,6 +40,7 @@ export default class SpaceTree extends Plumbing {
     this.orchStale = false;
     this.batchError = null;
     this.orchLoaded = false;
+    try { setShared("hub.stale", false); } catch {}
     this.highlight = null;
     this.hub = new Hub();
     this.hub.init(p, cx);
@@ -173,6 +174,8 @@ export default class SpaceTree extends Plumbing {
 
   recordSuccess(machine, data, at) {
     this.hub.snapshots.set(machine, { machine, data });
+    // Merge this machine's result into the move guard's index before lifting its failure.
+    this.orch = { ...mergeHuds([...this.hub.snapshots.values()]), lastModel: this.lastModel };
     this.pollFailures.delete(machine);
     this.lastSuccess.set(machine, at);
     this.refreshOrchError();
@@ -193,8 +196,9 @@ export default class SpaceTree extends Plumbing {
     this.updateStale();
   }
 
-  // The only writer of orchStale and hub.stale: both follow the failure state
-  // staleText() reads, so text, header flag and shared flag never disagree.
+  // The only writer of orchStale and hub.stale (after init): both follow the HUD
+  // poll failures staleText() reads. They cover HUD polls only; a machine list
+  // failure stays in machinesError and is shown by the header separately.
   updateStale() {
     this.orchStale = this.pollFailures.size > 0 || this.batchError != null;
     setShared("hub.stale", this.orchStale);

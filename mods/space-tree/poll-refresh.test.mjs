@@ -30,7 +30,8 @@ function setup(options = {}) {
       return h.machineNames.map(name => ({ name })); },
     mergeHuds: snapshots => { if (h.fail === 'merge') { h.fail = null; throw new Error('merge'); }
       return mergeHuds(snapshots); },
-    setShared: (key, value) => { if (h.fail === 'shared' || h.fail === 'shared-always') {
+    // The fresh view's initial hub.stale=false write is not the injected poll failure.
+    setShared: (key, value) => { if (h.ready && (h.fail === 'shared' || h.fail === 'shared-always')) {
       if (h.fail === 'shared') h.fail = null;
       throw new Error('shared');
     } return h.deps.setShared(key, value); },
@@ -44,7 +45,7 @@ function setup(options = {}) {
     },
   };
   const Tree = load(process.env.SPACE_TREE_MAIN ?? new URL('./main.js', import.meta.url), 'SpaceTree', deps);
-  h.tree = new Tree(); h.tree.init({}, h.cx);
+  h.tree = new Tree(); h.ready = false; h.tree.init({}, h.cx); h.ready = true;
   h.refresh = () => h.intervals.find(timer => timer.ms === 3000).fn(h.cx);
   return h;
 }
