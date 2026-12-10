@@ -1,7 +1,7 @@
 import { View } from 'gpui-kit';
 import { h_flex, v_flex, InputState } from 'gpui-base';
 import { exec, spaces, agents, theme, props, shared, setShared, run } from 'herdr';
-import { formatReset, formatCouponExpiry, formatBytes, pickAccounts, layoutMode, hudCommand, hasCouponCell, barSpacing, barOrder, LINEAR_WIDTH, REPORT_WIDTH, GEAR_WIDTH, systemWidth } from './format.js';
+import { formatReset, formatCouponExpiry, formatBytes, pickAccounts, shouldDim, failureReason, STALE_DIM_MS, layoutMode, hudCommand, hasCouponCell, barSpacing, barOrder, LINEAR_WIDTH, REPORT_WIDTH, GEAR_WIDTH, systemWidth } from './format.js';
 import { cell, groupLabel, systemRow, iconButton, linearButton, reportButton } from './ui.js';
 import { readVisible, toggleVisible } from './prefs.js';
 import { badgeState, seenAccount, seenIds, unreadIds, nextSeen } from './linear.js';
@@ -53,6 +53,7 @@ export default class UsageBar extends View {
   init(_props, cx) {
     const popup = props();
     this.panel = popup?.panel;
+    this.clock = () => new Date();
     this.linearGen = 0;
     this.linearRev = linearRevision();
     this.linearAccountRev = linearRevision(LINEAR_ACCOUNT_REV);
@@ -463,7 +464,8 @@ export default class UsageBar extends View {
   }
 
   machineState(machine) {
-    return this.byMachine[machine] ??= { sys: null, usage: null, stale: { sys: false, usage: false } };
+    return this.byMachine[machine] ??= { sys: null, usage: null, stale: { sys: false, usage: false },
+      failedAt: { sys: null, usage: null }, readAt: { sys: null, usage: null } };
   }
 
   refresh(kind, cx, machine = this.context().machine) {
@@ -485,22 +487,18 @@ export default class UsageBar extends View {
         if (!data || (kind === 'sys'
           ? !['cpu_pct', 'mem_used_bytes', 'mem_total_bytes'].every(field => Number.isFinite(data[field])) || data.mem_total_bytes <= 0
           : !Array.isArray(data.accounts))) throw new Error('invalid hud data');
-        if (kind !== 'sys') data.accounts = data.accounts.map(account => {
-          const prior = state.usage?.accounts.find(old => old.provider === account.provider &&
-            old.home === account.home && old.id === account.id);
-          return account.error && prior ? { ...prior, ...account,
-            five_hour: account.five_hour ?? prior.five_hour,
-            weekly: account.weekly ?? prior.weekly,
-            coupons: account.coupons ?? prior.coupons, stale: true } : account;
-        });
+        if (kind !== 'sys') data.accounts = mergeAccounts(state.usage?.accounts ?? [], data);
         const before = kind === 'sys' ? sysSignature(state.sys, state.stale.sys) : null;
         state[kind] = data;
         state.stale[kind] = false;
+        state.failedAt[kind] = null;
+        state.readAt[kind] = this.clock().getTime();
         // A 1 s sys poll redraws the window only when a shown number changes.
         if (kind === 'sys' && sysSignature(data, false) === before) quiet = true;
       } catch (_error) {
-        state[kind] = null;
+        // Keep the last snapshot; the render decides when it is too old to trust.
         state.stale[kind] = true;
+        state.failedAt[kind] ??= this.clock().getTime();
       } finally {
         this.busy.delete(key);
         if (!quiet && this.context().machine === machine) cx.notify();
@@ -544,7 +542,7 @@ export default class UsageBar extends View {
       this.observation?.cancel();
       this.observation = cx.timer.after(0, cx => { this.applyContext(snapshot, cx); cx.notify(); });
     }
-    const t = theme(), now = new Date();
+    const t = theme(), now = this.clock();
     const state = this.machineState(snapshot.machine);
     const visible = readVisible(shared(VISIBLE_KEY));
     this.observeLinear(visible.linear, cx);
@@ -560,22 +558,23 @@ export default class UsageBar extends View {
     const rightWidth = GEAR_WIDTH + REPORT_WIDTH + (showLinear ? LINEAR_WIDTH : 0) + (visible.system ? systemWidth(mode.bars, mode.compactSystem) : 0);
     const providerRoom = this.width - 2 * padding - rightWidth -
       gap * (3 + Number(showLinear) + Number(visible.system));
-    const group = id => h_flex().id(id).h(38).items_center().flex_none().px(8).gap(6)
+    const group = (id, tooltip = 'Click to refresh usage') => h_flex().id(id).h(38).items_center().flex_none().px(8).gap(6)
       .rounded(6).bg(t.chrome).border(1).border_color(t.muted + "66").cursor_pointer()
-      .tooltip('Click to refresh usage')
+      .tooltip(tooltip)
       .on_mouse_down('left', (_event, cx) => cx.stop_propagation())
       .on_click((_event, cx) => this.refreshAll(cx));
     const { cpu_pct: cpu, mem_used_bytes: used, mem_total_bytes: total } = state.sys ?? {};
     const memory = total > 0 ? used / total * 100 : undefined;
     const detail = total > 0 ? `${formatBytes(used).replace(/G$/, '')}/${formatBytes(total)}` : '';
     const system = group('system').child(v_flex().justify_center().gap(1)
-      .opacity(state.stale.sys ? 0.6 : 1)
+      .opacity(sysDimmed(state, now) ? 0.6 : 1)
       .child(systemRow(t, 'CPU', cpu, '', !mode.bars, mode.compactSystem))
       .child(systemRow(t, 'RAM', memory, detail, !mode.bars, mode.compactSystem)));
     const groups = [];
     for (const account of accounts) {
-      const stale = account.stale || !!account.error || state.stale.usage;
-      const content = h_flex().items_center().gap(8).opacity(stale ? 0.6 : 1)
+      const machineFailed = state.stale.usage;
+      const dim = shouldDim(account, { now, machineFailed });
+      const content = h_flex().items_center().gap(8).opacity(dim ? 0.6 : 1)
         .child(groupLabel(t, account, !mode.accountLine))
         .child(this.percentCell(t, account.weekly, now, mode));
       if (hasCouponCell(account.provider)) {
@@ -584,7 +583,8 @@ export default class UsageBar extends View {
         content.child(cell(t, { label: 'coupon', value: count === undefined ? '—' : `${count} resets`, detail: expiry.text,
           color: count ? t.accent : t.dim, detailColor: expiry.urgent ? t.blocked : t.dim }));
       }
-      groups.push(group(`account-${account.provider}`).child(content));
+      const reason = failureReason(account, { machineFailed, warning: state.usage?.warning });
+      groups.push(group(`account-${account.provider}`, reason ?? undefined).child(content));
     }
     const badge = badgeState(issues?.issues, now);
     const seen = shared(LINEAR_SEEN);
@@ -623,4 +623,26 @@ function sysSignature(sys, stale) {
   if (!sys) return '';
   return [Math.round(sys.cpu_pct), Math.round(sys.mem_used_bytes / sys.mem_total_bytes * 100),
     (sys.mem_used_bytes / 2 ** 30).toFixed(0), stale].join('|');
+}
+
+const sameAccount = (a, b) => a.provider === b.provider && a.home === b.home && a.id === b.id;
+
+// An errored account keeps its prior readings. When the whole reply reports an error,
+// accounts it omits are kept as stale; a clean reply that omits one removes it.
+function mergeAccounts(previous, data) {
+  const merged = data.accounts.map(account => {
+    const prior = previous.find(old => sameAccount(old, account));
+    return account.error && prior ? { ...prior, ...account,
+      five_hour: account.five_hour ?? prior.five_hour,
+      weekly: account.weekly ?? prior.weekly,
+      coupons: account.coupons ?? prior.coupons, error_kind: account.error_kind, stale: true } : account;
+  });
+  if (!data.error) return merged;
+  const omitted = previous.filter(old => !merged.some(account => sameAccount(old, account)));
+  return [...merged, ...omitted.map(account => ({ ...account, stale: true }))];
+}
+
+function sysDimmed(state, now) {
+  if (!state.sys) return state.stale.sys;
+  return state.stale.sys && !(now - state.readAt.sys <= STALE_DIM_MS);
 }

@@ -201,10 +201,8 @@ test('completion bursts cancel previous debounce and ignore agents in other spac
   assert.equal(h.timers.length, count);
 });
 
-test('failures show placeholders and partial errors preserve only the same account', async () => {
-  const h = harness(); await h.flush(); h.tick(1000); await h.flush();
-  h.respond(() => ({ code: 1, stdout: '' }));
-  h.view.refresh('usage', h.cx); await h.flush();
+test('a first failure shows placeholders and partial errors preserve only the same account', async () => {
+  const h = harness({ initialResponse: () => ({ code: 1, stdout: '' }) }); await h.flush();
   assert.equal(h.view.byMachine[''].usage, null);
   assert.equal(h.view.byMachine[''].stale.usage, true);
   assert.equal(byID(h.view.render(h.cx), 'account-codex').nodes[0].style.opacity, 0.6);
@@ -217,6 +215,95 @@ test('failures show placeholders and partial errors preserve only the same accou
   h.respond(() => ({ code: 0, stdout: JSON.stringify({ accounts: [{ provider: 'codex', id: 'different', home: '/work', error: 'offline' }] }) }));
   h.view.refresh('usage', h.cx); await h.flush();
   assert.equal(h.view.byMachine[''].usage.accounts[0].weekly, undefined);
+});
+
+const T0 = new Date('2026-11-03T13:00:00+09:00');
+const freshUsage = at => ({ accounts: fixture.usage.accounts.map(account =>
+  ({ ...account, stale: false, error: '', checked_at: at.toISOString() })) });
+const minutes = n => new Date(T0.getTime() + n * 60000);
+function clocked(initial = freshUsage(T0)) {
+  const h = harness({ initialResponse: args => reply(args[1] === 'sys' ? fixture.sys : initial) });
+  h.view.clock = () => T0;
+  return h;
+}
+const card = (h, provider) => byID(h.view.render(h.cx), `account-${provider}`);
+
+test('helper failures keep the last cards and system readings until they are 15 minutes old', async () => {
+  for (const failure of [{ code: 1, stdout: '' }, { code: 0, stdout: 'garbage' }, { code: 0, stdout: '{"accounts":5}' }, 'throw']) {
+    const h = clocked(); await h.flush();
+    h.respond(() => { if (failure === 'throw') throw new Error('spawn failed'); return failure; });
+    h.view.clock = () => minutes(5);
+    h.view.refresh('usage', h.cx); h.view.refresh('sys', h.cx); await h.flush();
+    const state = h.view.byMachine[''];
+    assert.equal(state.usage.accounts[0].weekly.used_pct, 9);
+    assert.equal(state.sys.cpu_pct, 23.4);
+    assert.equal(state.stale.usage, true);
+    assert.equal(state.failedAt.usage, minutes(5).getTime());
+    const codex = card(h, 'codex');
+    assert.equal(codex.nodes[0].style.opacity, 1);
+    assert.ok(text(codex).includes('9%'));
+    assert.match(codex.style.tooltip, /^Helper unavailable · updated 13:00/);
+    assert.ok(text(byID(h.view.render(h.cx), 'system')).includes('23%'));
+    assert.equal(byID(h.view.render(h.cx), 'system').nodes[0].style.opacity, 1);
+    h.view.clock = () => minutes(16);
+    assert.equal(card(h, 'codex').nodes[0].style.opacity, 0.6);
+    h.respond(args => reply(args[1] === 'sys' ? fixture.sys : freshUsage(minutes(16))));
+    h.view.refresh('usage', h.cx); h.view.refresh('sys', h.cx); await h.flush();
+    assert.equal(state.stale.usage, false);
+    assert.equal(state.failedAt.usage, null);
+    const healthy = card(h, 'codex');
+    assert.equal(healthy.nodes[0].style.opacity, 1);
+    assert.equal(healthy.style.tooltip, 'Click to refresh usage');
+  }
+});
+
+test('the system card dims only after 15 minutes of failed reads', async () => {
+  const h = clocked(); await h.flush();
+  h.respond(() => ({ code: 1, stdout: '' }));
+  h.view.refresh('sys', h.cx); await h.flush();
+  h.view.clock = () => minutes(16);
+  assert.equal(byID(h.view.render(h.cx), 'system').nodes[0].style.opacity, 0.6);
+});
+
+test('account errors dim by kind and age and explain themselves in a tooltip', async () => {
+  const h = clocked(); await h.flush();
+  const errored = (kind, at) => ({ accounts: [{ ...freshUsage(at).accounts[1], weekly: null, error: 'raw', error_kind: kind }] });
+  h.respond(() => reply(errored('rate_limited', T0)));
+  h.view.clock = () => minutes(5);
+  h.view.refresh('usage', h.cx); await h.flush();
+  let claude = card(h, 'claude');
+  assert.equal(claude.nodes[0].style.opacity, 1);
+  assert.equal(claude.style.tooltip, 'Rate limited · updated 13:00');
+  h.view.clock = () => minutes(20);
+  assert.equal(card(h, 'claude').nodes[0].style.opacity, 0.6);
+  h.view.clock = () => minutes(5);
+  h.respond(() => reply({ ...errored('login', T0), warning: 'Keychain locked' }));
+  h.view.refresh('usage', h.cx); await h.flush();
+  claude = card(h, 'claude');
+  assert.equal(claude.nodes[0].style.opacity, 0.6);
+  assert.equal(claude.style.tooltip, 'Login required · updated 13:00 · Keychain locked');
+  // An errored account without error_kind (older helper) is a transient failure.
+  h.respond(() => reply({ accounts: [{ ...freshUsage(T0).accounts[1], error: 'HTTP 503' }] }));
+  h.view.refresh('usage', h.cx); await h.flush();
+  assert.equal(card(h, 'claude').nodes[0].style.opacity, 1);
+  assert.equal(card(h, 'claude').style.tooltip, 'HTTP 503 · updated 13:00');
+});
+
+test('partial replies keep omitted accounts only when the reply reports an error', async () => {
+  const h = clocked(); await h.flush();
+  const [codex] = freshUsage(T0).accounts;
+  h.respond(() => reply({ accounts: [codex], error: 'claude lookup failed' }));
+  h.view.refresh('usage', h.cx); await h.flush();
+  let accounts = h.view.byMachine[''].usage.accounts;
+  assert.deepEqual(accounts.map(account => account.provider), ['codex', 'claude', 'gemini']);
+  assert.equal(accounts[0].stale, false);
+  assert.equal(accounts[1].stale, true);
+  assert.equal(accounts[1].weekly.used_pct, 81);
+  assert.equal(card(h, 'claude').nodes[0].style.opacity, 1);
+  h.respond(() => reply({ accounts: [codex] }));
+  h.view.refresh('usage', h.cx); await h.flush();
+  accounts = h.view.byMachine[''].usage.accounts;
+  assert.deepEqual(accounts.map(account => account.provider), ['codex']);
 });
 
 test('machine switches show cached readings immediately and debounce remote reads', async () => {

@@ -146,3 +146,47 @@ test('layoutMode counts only a Linear card that is actually shown and shrinks th
   // Generous widths leave every flag alone.
   assert.deepEqual(layoutMode(1400, accounts, { ...base, linear: true }), { bars: true, accountLine: true });
 });
+
+test('shouldDim follows the fixed usage dim rule', async () => {
+  const { shouldDim, STALE_DIM_MS } = await import('./format.js');
+  assert.equal(STALE_DIM_MS, 15 * 60 * 1000);
+  const at = now.getTime();
+  const read = (minutes, extra = {}) => ({ provider: 'claude', weekly: { used_pct: 40 },
+    checked_at: new Date(at - minutes * 60000).toISOString(), ...extra });
+  assert.equal(shouldDim({ provider: 'claude' }, { now }), true);
+  assert.equal(shouldDim(read(0, { weekly: { used_pct: null } }), { now }), true);
+  assert.equal(shouldDim(read(0), { now }), false);
+  assert.equal(shouldDim(read(0, { error: 'x', error_kind: 'login' }), { now }), true);
+  assert.equal(shouldDim(read(0, { error: 'x', error_kind: 'rejected' }), { now }), true);
+  assert.equal(shouldDim(read(5, { error: 'HTTP 500' }), { now }), false);
+  assert.equal(shouldDim(read(20, { error: 'HTTP 500' }), { now }), true);
+  assert.equal(shouldDim(read(5, { stale: true, error_kind: 'rate_limited', error: 'HTTP 429' }), { now }), false);
+  assert.equal(shouldDim(read(20, { stale: true }), { now }), true);
+  assert.equal(shouldDim(read(5), { now, machineFailed: true }), false);
+  assert.equal(shouldDim(read(20), { now, machineFailed: true }), true);
+  assert.equal(shouldDim(read(0, { stale: true, checked_at: 'bad' }), { now }), true);
+  assert.equal(shouldDim(read(0, { stale: true, checked_at: '0001-01-01T00:00:00Z' }), { now }), true);
+  assert.equal(shouldDim(read(0, { stale: true, checked_at: undefined }), { now }), true);
+  assert.equal(shouldDim(read(20), { now }), false); // an old but healthy reading is not dimmed
+});
+
+test('failureReason explains a failure in one line', async () => {
+  const { failureReason } = await import('./format.js');
+  const checked_at = '2026-11-03T12:41:00+09:00';
+  const base = { provider: 'claude', weekly: { used_pct: 40 }, checked_at };
+  assert.equal(failureReason(base, {}), null);
+  for (const [kind, label] of [['expired', 'Login token expired'], ['login', 'Login required'],
+    ['rejected', 'Credentials rejected'], ['rate_limited', 'Rate limited'], ['timeout', 'Timed out'],
+    ['http', 'Service error'], ['bad_response', 'Unexpected response']]) {
+    assert.equal(failureReason({ ...base, error: 'raw', error_kind: kind }, {}), `${label} · updated 12:41`);
+  }
+  assert.equal(failureReason({ ...base, error: 'x'.repeat(100) }, {}), `${'x'.repeat(80)} · updated 12:41`);
+  assert.equal(failureReason({ ...base, error: 'boom', error_kind: 'new_kind' }, {}), 'boom · updated 12:41');
+  assert.equal(failureReason(base, { machineFailed: true }), 'Helper unavailable · updated 12:41');
+  assert.equal(failureReason({ provider: 'claude' }, { machineFailed: true }), 'Helper unavailable');
+  assert.equal(failureReason({ ...base, error: 'x', error_kind: 'timeout' }, { machineFailed: true }), 'Timed out · updated 12:41');
+  assert.equal(failureReason(base, { warning: 'w'.repeat(90) }), null);
+  assert.equal(failureReason({ ...base, error: 'x', error_kind: 'http' }, { warning: 'w'.repeat(90) }),
+    `Service error · updated 12:41 · ${'w'.repeat(80)}`);
+  assert.equal(failureReason({ ...base, stale: true }, {}), 'Stale reading · updated 12:41');
+});
