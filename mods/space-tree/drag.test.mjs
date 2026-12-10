@@ -203,7 +203,7 @@ test("dropping on a space row appends without a tab.move", () => {
 
 test("a failed positioning warns and still completes the move", () => {
   const h = harness({ fault: command => command === "tab.move" });
-  executeMove({ ...tab, named: true }, ps, "sp2", { ...h.api, index: 1 }); h.flush();
+  executeMove({ ...tab, named: true }, ps, "sp2", { ...h.api, anchor: "target-tab" }); h.flush();
   assert.deepEqual(h.warnings, ["The tab moved, but could not be placed at the dropped position."]);
   assert.equal(h.done, 1);
 });
@@ -365,4 +365,28 @@ test('reorder rechecks current indices and existence, and invalid sources cannot
   for (const bad of [{ id: 'missing', space: 'sp1' }, { id: 'tb1', space: 'missing' }, { id: 'tb1', space: 'sp1', hub: true }]) {
     const h = harness(), view = {}; beginTabDrag(view, bad, cx, h.api); assert.equal(view.tabDrag, null);
   }
+});
+
+test("H2: a positioned drop follows the anchor tab when it moves during park/keep", () => {
+  const h = harness(), view = { orchLoaded: true, tabDrag: { id: "tb1", space: "sp1" }, orch: {} };
+  const cx = { notify() {}, timer: { after: (_ms, fn) => h.queue.push(() => fn(cx)) } };
+  dropTab(view, { kind: "tab", id: "target-tab", space: "sp2" }, cx, h.api);
+  // Another tab is inserted ahead of the anchor before the move completes.
+  const target = h.spaces.find(s => s.id === "sp2");
+  target.tabs.unshift({ id: "intruder", index: 1 }); target.tabs.find(t => t.id === "target-tab").index = 2;
+  h.flush();
+  assert.deepEqual(h.calls.at(-1), { command: "tab.move", args: { id: "new-tab", index: 2 } });
+  assert.deepEqual(h.warnings, []); assert.equal(view.movingTab, false);
+});
+
+test("H2: a vanished anchor skips positioning and warns", () => {
+  const h = harness(), view = { orchLoaded: true, tabDrag: { id: "tb1", space: "sp1" }, orch: {} };
+  const cx = { notify() {}, timer: { after: (_ms, fn) => h.queue.push(() => fn(cx)) } };
+  dropTab(view, { kind: "tab", id: "target-tab", space: "sp2" }, cx, h.api);
+  const target = h.spaces.find(s => s.id === "sp2");
+  target.tabs.splice(target.tabs.findIndex(t => t.id === "target-tab"), 1);
+  h.flush();
+  assert.equal(h.calls.filter(c => c.command === "tab.move").length, 0);
+  assert.deepEqual(h.warnings, ["The tab moved, but could not be placed at the dropped position."]);
+  assert.equal(view.movingTab, false);
 });

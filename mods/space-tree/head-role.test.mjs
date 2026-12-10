@@ -56,3 +56,33 @@ test("tree rows carry the Head flag with an alias; drag guards ignore it", () =>
   assert.deepEqual(canMoveTab({ tab: { id: "tab" }, panes: [pane("t1")], orchIndex: orchIndexes(orch),
     fromSpace: "s", toSpace: "s2" }), { ok: true });
 });
+
+test("H1: a helper entry whose labels could not be read is not a Head and blocks the tab move", () => {
+  const terminals = [{ address: "t1", program: "codex", labels_unknown: true }];
+  assert.equal(isHeadPane(pane("t1"), idx(terminals)), false);
+  assert.deepEqual(canMoveTab({ tab: { id: "tab" }, panes: [pane("t1")], orchIndex: idx(terminals), fromSpace: "s", toSpace: "s2" }),
+    { ok: false, reason: "Could not read this tab's terminal labels; try again shortly." });
+  const stale = orchIndexes({ orch: true, stale: true, terminals: [] });
+  const agent = pane("t1", { program: { name: "Codex", agent: true } });
+  assert.equal(isHeadPane(agent, stale), false);
+  assert.equal(canMoveTab({ tab: { id: "tab" }, panes: [agent], orchIndex: stale, fromSpace: "s", toSpace: "s2" }).ok, false);
+  assert.equal(isHeadPane(pane("t1"), idx([{ address: "t1", program: "codex", labels: {} }])), true);
+});
+
+test("H3: a pane whose program says it is not an agent ignores an older helper entry", () => {
+  const terminals = [{ address: "t1", program: "codex" }];
+  const shell = pane("t1", { program: { key: "zsh", name: "Zsh", shell: true, agent: false } });
+  assert.equal(isAgentPane(shell, idx(terminals)), false);
+  assert.equal(isHeadPane(shell, idx(terminals)), false);
+  assert.equal(isHeadPane(pane("t1", { program: { name: "x", shell: true } }), idx(terminals)), false);
+  assert.equal(isHeadPane(pane("t1"), idx(terminals)), true);
+});
+
+test("H4: tree rows record whether the pane name came from an alias", () => {
+  const orch = { orch: true, terminals: [{ address: "t1", program: "claude-code" }] };
+  const tree = aliases => buildTree({ spaces: [{ id: "s", name: "S", tabs: [{ id: "tab", name: "T" }] }], panes: [pane("t1")], orch, aliases })
+    .find(r => r.kind === "pane");
+  const aliased = tree({ "space-tree.alias.pane.t1": "head" });
+  assert.equal(aliased.name, "head"); assert.equal(aliased.alias, true);
+  assert.equal(tree({}).alias, false);
+});

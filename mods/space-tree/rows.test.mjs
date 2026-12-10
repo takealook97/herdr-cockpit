@@ -13,7 +13,7 @@ test("compact rows use one-line pane details and aligned indentation", () => {
   assert.match(rows, /\.left\(2 \+ row\.depth \* 12\)/);
   assert.match(rows, /\.gap\(row\.kind === "pane" \? 6 : 5\)/);
   assert.match(rows, /div\(\)\.flex_none\(\)\.min_w\(0\)\.max_w_3_5\(\)\.truncate\(\)\.text_size\(12\)\.text_color\(t\.foreground\)\.child\(name\)/);
-  assert.match(rows, /div\(\)\.flex_1\(\)\.min_w\(0\)\.truncate\(\)\.text_size\(11\)\.text_color\(isHead \? t\.accent : t\.dim\)/);
+  assert.match(rows, /div\(\)\.flex_1\(\)\.min_w\(0\);\n  const label = base\.truncate\(\)\.text_size\(11\)\.text_color\(isHead \? t\.accent : t\.dim\)/);
   assert.doesNotMatch(rows, /v_flex/);
 });
 
@@ -430,4 +430,61 @@ test("a cross-space tab hover draws a top insertion line; same-space hover keeps
   assert.ok(cross.some(line)); assert.ok(!cross.some(border));
   const same = overlays({ id: "a", space: "sp2" });
   assert.ok(same.some(border)); assert.ok(!same.some(line));
+});
+
+// Aliased Head rows: the alias text shows with the pill and absorbs width before the model does.
+const headRowRender = () => {
+  const h = host();
+  return load(new URL("./rows.js", import.meta.url), "treeRow", {
+    ...h.deps, svg: retainedElement, image: retainedElement, nameElement: (_v, row) => `name:${row.name}`,
+    startRename: () => {}, renameId: () => null,
+    headTag: row => retainedElement().id(`head-${row.key}`).flex_none(true).child("HEAD"),
+    tabIconColor, machineConnected, rowDisplay,
+  });
+};
+const paneRow = extra => ({ kind: "pane", key: "k", name: "head", terminal: "t", sub: "opus-high", head: true, data: {}, depth: 2, ...extra });
+
+test("H4: an alias of 'head' keeps its text and the pill; an unaliased Head shows only the pill", () => {
+  const render = headRowRender();
+  const aliased = walk(render({}, paneRow({ alias: true }), {}));
+  assert.ok(aliased.includes("name:head")); assert.ok(aliased.some(n => n?.style?.id === "head-k"));
+  const bare = walk(render({}, paneRow({ alias: false }), {}));
+  assert.ok(!bare.includes("name:head")); assert.ok(bare.some(n => n?.style?.id === "head-k"));
+});
+
+test("H5: for an aliased Head the alias shrinks and truncates; the pill and model text keep their width", () => {
+  const render = headRowRender();
+  const nodes = walk(render({}, paneRow({ alias: true, name: "a very long alias" }), {}));
+  const alias = nodes.find(n => n?.nodes?.includes("name:a very long alias"));
+  assert.ok("flex_1" in alias.style); assert.equal(alias.style.min_w, 0); assert.ok("truncate" in alias.style);
+  assert.ok(!("flex_none" in alias.style));
+  assert.ok("flex_none" in nodes.find(n => n?.style?.id === "head-k").style);
+  const model = nodes.find(n => n?.nodes?.includes("opus-high"));
+  assert.ok("flex_none" in model.style); assert.ok(!("flex_1" in model.style));
+});
+
+test("H6: dropping a tab on the Hub header or a Hub entry warns that Hub is locked and clears the drag", () => {
+  const h = host();
+  const recording = () => {
+    const el = retainedElement();
+    const wrapped = new Proxy(el, { get(target, key) {
+      if (key === "on_mouse_up") return (_button, fn) => { target.handlers.mouseUp = fn; return wrapped; };
+      const value = target[key];
+      return typeof value === "function" ? (...a) => { value(...a); return wrapped; } : value;
+    } });
+    return wrapped;
+  };
+  const h_flex = recording;
+  const hubRow = load(new URL("./rows.js", import.meta.url), "hubRow", {
+    ...h.deps, svg: retainedElement, image: retainedElement, nameElement: () => {}, h_flex,
+  });
+  for (const row of [{ kind: "space", key: "hub-entry", hub: true, count: 1 }, { kind: "pane", key: "hub-head:t1", hub: true, spaceName: "S", tabName: "T", data: {} }]) {
+    const warns = []; let notified = 0;
+    const view = { orchLoaded: true, tabDrag: { id: "tb", space: "s" }, tabOver: "x" };
+    view.dropTab = (r, cx) => dropTab(view, r, cx, { spaces: () => [], panes: () => [], warn: m => warns.push(m), run: assert.fail });
+    const el = hubRow(view, row, h.deps.theme());
+    el.handlers.mouseUp({}, { notify() { notified++; } });
+    assert.deepEqual(warns, ["Hub is a locked section."]);
+    assert.equal(view.tabDrag, null); assert.ok(notified > 0);
+  }
 });

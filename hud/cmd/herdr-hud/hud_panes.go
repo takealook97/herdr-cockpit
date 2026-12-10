@@ -35,14 +35,16 @@ type HUDRun struct {
 	Workers      []HUDWorker `json:"workers"`
 }
 type HUDTerminal struct {
-	Cwd          string            `json:"cwd,omitempty"`
-	Address      string            `json:"address"`
-	Program      string            `json:"program"`
-	Model        string            `json:"model"`
-	Effort       string            `json:"effort"`
-	Labels       map[string]string `json:"labels"`
-	pid          int
-	detailLoaded bool
+	Cwd     string            `json:"cwd,omitempty"`
+	Address string            `json:"address"`
+	Program string            `json:"program"`
+	Model   string            `json:"model"`
+	Effort  string            `json:"effort"`
+	Labels  map[string]string `json:"labels"`
+	// LabelsUnknown marks an entry whose detail lookup failed, so its labels were not read.
+	LabelsUnknown bool `json:"labels_unknown,omitempty"`
+	pid           int
+	detailLoaded  bool
 }
 type HUDPanes struct {
 	HC        bool          `json:"hc"`
@@ -331,6 +333,9 @@ func hudPanes(ctx context.Context) HUDPanes {
 			}(i)
 		}
 		wg.Wait()
+		for i := range out.Terminals {
+			out.Terminals[i].LabelsUnknown = !out.Terminals[i].detailLoaded
+		}
 	}
 	filtered := out.Terminals[:0]
 	for _, t := range out.Terminals {

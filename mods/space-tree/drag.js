@@ -60,9 +60,9 @@ export function dropTab(view, row, cx, api) {
   } else {
     view.movingTab = true;
     // A drop on another space's tab row lands at that row's position; space rows append.
-    const index = row.kind === "tab" ? target.tabs?.find(t => t.id === row.id)?.index : undefined;
+    // Keep the anchor's id: its index is re-read when the move completes.
     executeMove(tab, ps, target.id, {
-      index,
+      anchor: row.kind === "tab" ? row.id : undefined,
       ...api,
       after: fn => cx.timer.after(50, next => { cx = next; fn(); }),
       done: () => { view.movingTab = false; cx.notify(); },
@@ -172,9 +172,14 @@ export function executeMove(tab, originalPanes, targetId, api) {
         try { api.run("tab.rename", { id: newTabId, name: tab.name }); }
         catch { return fail("The tab moved, but its custom name could not be restored."); }
       }
-      if (Number.isInteger(api.index) && newTabId) {
-        try { api.run("tab.move", { id: newTabId, index: api.index }); }
-        catch { api.warn("The tab moved, but could not be placed at the dropped position."); }
+      if (api.anchor != null && newTabId) {
+        const placeWarning = "The tab moved, but could not be placed at the dropped position.";
+        const index = target()?.tabs?.find(t => t.id === api.anchor)?.index;
+        if (!Number.isInteger(index) || index < 1) api.warn(placeWarning);
+        else {
+          try { api.run("tab.move", { id: newTabId, index }); }
+          catch { api.warn(placeWarning); }
+        }
       }
       // Herdr closes a space once its last tab leaves; say so instead of letting it vanish silently.
       if (source && !api.spaces().some(s => s.id === source.id)) {

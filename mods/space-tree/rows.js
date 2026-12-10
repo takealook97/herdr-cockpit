@@ -26,9 +26,10 @@ function icon(row, t) {
   return div().size(14).flex_none().text_color(t.muted).child("›_");
 }
 // Head rows highlight the model text in the accent color; workers keep the dim style.
-const subLabel = (row, t) => {
+const subLabel = (row, t, keepWidth = false) => {
   const isHead = row.head && !row.hub;
-  const label = div().flex_1().min_w(0).truncate().text_size(11).text_color(isHead ? t.accent : t.dim);
+  const base = keepWidth ? div().flex_none() : div().flex_1().min_w(0);
+  const label = base.truncate().text_size(11).text_color(isHead ? t.accent : t.dim);
   return (isHead ? label.font_semibold() : label).child(row.sub);
 };
 export function treeRow(view, row, t) {
@@ -36,9 +37,12 @@ export function treeRow(view, row, t) {
   const editing = view.editing?.kind === row.kind && view.editing?.id === renameId(row);
   const tag = row.head && !row.hub && !editing
     ? headTag(row, t, cx => startRename(view, "pane", row.terminal, row.name, cx)) : null;
-  // The default "head" name is replaced by the pill; an alias keeps its text and the pill follows it.
-  const name = row.hub ? row.name : tag && row.name === "head" ? tag : nameElement(view, row, t);
-  const trailingTag = tag && row.name !== "head" ? tag : null;
+  // The default "head" name is replaced by the pill; an alias (any text, even "head") keeps it and the pill follows.
+  const name = row.hub ? row.name : tag && !row.alias ? tag : nameElement(view, row, t);
+  const trailingTag = tag && row.alias ? tag : null;
+  // With a trailing pill the alias shrinks and truncates first; the pill and model text keep their width.
+  const paneName = trailingTag ? div().flex_1().min_w(0).truncate().text_size(12).text_color(t.foreground).child(name)
+    : div().flex_none().min_w(0).max_w_3_5().truncate().text_size(12).text_color(t.foreground).child(name);
   const main = h_flex().w_full().min_w(0).items_center().gap(row.kind === "pane" ? 6 : 5)
     .child(div().w(row.kind === "space" && !row.data.parentId ? 3 : 9).h(17).self_start().mt(-4).flex_none()
       .when(Boolean(row.guide), el => el.border_l(1).border_b(1).rounded_bl(6).border_color(t.border)))
@@ -47,9 +51,9 @@ export function treeRow(view, row, t) {
       .on_click((_e, cx) => { cx.stop_propagation(); view.toggle(row, cx); })
       .child(svg(asset(row.open ? "chevron-down" : "chevron-right")).size(12).text_color(t.dim)) : div().w(12).flex_none())
     .when(row.kind !== "space" || !!row.data.parentId, el => el.child(icon(row, t)))
-    .child(row.kind === "pane" ? div().flex_none().min_w(0).max_w_3_5().truncate().text_size(12).text_color(t.foreground).child(name) : row.kind === "space" ? div().flex_1().min_w(0).text_size(12.5).text_color(t.muted ?? t.dim).child(name) : name)
+    .child(row.kind === "pane" ? paneName : row.kind === "space" ? div().flex_1().min_w(0).text_size(12.5).text_color(t.muted ?? t.dim).child(name) : name)
     .when(Boolean(trailingTag), el => el.child(trailingTag))
-    .when(row.kind === "pane", el => el.child(subLabel(row, t)));
+    .when(row.kind === "pane", el => el.child(subLabel(row, t, Boolean(trailingTag))));
   const display = rowDisplay(row);
   if (display.count) main.child(div().text_size(11).text_color(t.dim).child(display.count));
   if (row.kind === "machine") {
@@ -118,7 +122,9 @@ export function hubRow(view, row, t) {
   const header = row.kind === "space";
   const el = h_flex().id(row.key).h(26).flex_none().items_center().gap(8)
     .tooltip(header ? "Head hub · Cmd-Shift-H" : "Show in hub")
-    .on_click((_e, cx) => { if (Date.now() >= (view.suppressClickUntil ?? 0)) view.select(row, cx); });
+    .on_click((_e, cx) => { if (Date.now() >= (view.suppressClickUntil ?? 0)) view.select(row, cx); })
+    // A tab dropped here goes through the normal refusal path ("Hub is a locked section.") and clears the drag.
+    .on_mouse_up("left", (_e, cx) => { if (view.tabDrag) view.dropTab(row, cx); });
   if (header) {
     return el.mx(10)
       .child(div().text_size(11).font_semibold().text_color(row.active ? t.accent : t.dim)

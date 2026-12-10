@@ -53,6 +53,7 @@ export function orchIndexes(orch = {}) {
   }
   const machines = Array.isArray(orch.orchMachines) ? orch.orchMachines.filter(m => typeof m === "string") : null;
   return { workers, heads, tabs, workspaces, enabled: orch.orch === true, lastModel: orch.lastModel ?? {},
+    stale: orch.stale === true || (typeof orch.error === "string" && orch.error !== ""),
     orchMachines: machines ? new Set(machines) : null,
     terminals: Object.fromEntries((orch.terminals ?? []).map(t => [t.address, t])) };
 }
@@ -66,6 +67,8 @@ const labelsOf = (pane, orchIndex) => orchIndex.terminals?.[pane.terminal]?.labe
 export const orchAvailableFor = (pane, orchIndex = {}) => orchIndex.orchMachines
   ? orchIndex.orchMachines.has(terminalMachine(pane.terminal)) : orchIndex.enabled === true;
 export function isAgentPane(pane, orchIndex = {}) {
+  // The pane's own program info wins; the helper entry is only a fallback when it says nothing.
+  if (pane.program?.agent === false || pane.program?.shell === true) return false;
   if (pane.program?.agent) return true;
   const info = orchIndex.terminals?.[pane.terminal];
   return AGENT_PROGRAMS.has(programKey(info?.program));
@@ -75,11 +78,19 @@ export function isWorkerPane(pane, orchIndex = {}) {
   const labels = labelsOf(pane, orchIndex);
   return labels["orch.worker"] != null || labels["orch.run"] != null;
 }
+// Labels are unknown when the helper's detail lookup failed, or when an agent pane has no helper
+// entry and the snapshot came from a failed or missing poll.
+export function labelsUnknown(pane, orchIndex = {}) {
+  const info = orchIndex.terminals?.[pane.terminal];
+  if (info) return info.labels_unknown === true;
+  return orchIndex.stale === true && !!pane.terminal && orchAvailableFor(pane, orchIndex) && isAgentPane(pane, orchIndex);
+}
 export const isObserverPane = (pane, orchIndex = {}) =>
   isObserverInfo(orchIndex.terminals?.[pane.terminal] ?? {}) || isObserverInfo(pane);
 // A Head is the session role: an agent on a machine with orch that is neither a worker nor an observer.
 export const isHeadPane = (pane, orchIndex = {}) => !!pane?.terminal && orchAvailableFor(pane, orchIndex)
-  && isAgentPane(pane, orchIndex) && !isWorkerPane(pane, orchIndex) && !isObserverPane(pane, orchIndex);
+  && isAgentPane(pane, orchIndex) && !labelsUnknown(pane, orchIndex)
+  && !isWorkerPane(pane, orchIndex) && !isObserverPane(pane, orchIndex);
 const programName = pane => pane.program?.name || pane.app || pane.mod || "Terminal";
 export function paneName(pane, indexInTab = 0, orchIndex = {}, aliases = {}) {
   const alias = aliases[aliasKey("pane", pane.terminal)];
@@ -117,6 +128,7 @@ export function canMoveTab({ tab, panes = [], orchIndex = {}, fromSpace, toSpace
   if (!id || !from || !to) return refuse("The tab or space is no longer available.");
   const ps = panes.filter(p => p.tab === id);
   if (ps.some(p => p.terminal && isWorkerPane(p, orchIndex))) return refuse("Workers are running in this tab; move it after they finish.");
+  if (ps.some(p => p.terminal && labelsUnknown(p, orchIndex))) return refuse("Could not read this tab's terminal labels; try again shortly.");
   if (ps.some(p => !p.terminal)) return refuse("Tabs containing mod panes cannot be moved.");
   if (!ps.length) return refuse("The tab has no terminal panes to move.");
   if (sourceOnly) return { ok: true };
@@ -200,7 +212,7 @@ export function buildTree({ machines = [], spaces = [], panes = [], orch = {}, a
         status: tabStatus(tab), active: !hub?.active && !!tab.active && s.id === activeSpaceId });
       if (!tr.open) return;
       ps.forEach((pane, pi) => emit("pane", pane.pane, depth + 2, { sectionColorKey, sectionDepth,
-        name: paneName(pane, pi, index, aliases), head: isHeadPane(pane, index), sub: paneSub(pane, index, pi),
+        name: paneName(pane, pi, index, aliases), alias: !!aliases[aliasKey("pane", pane.terminal)], head: isHeadPane(pane, index), sub: paneSub(pane, index, pi),
         orch: !!(index.workers[pane.terminal] || index.heads[pane.terminal]),
         data: pane, terminal: pane.terminal, status: pane.status, active: !!pane.focused && s.id === activeSpaceId,
         guide: pi === ps.length - 1 ? "└" : "├" }));
