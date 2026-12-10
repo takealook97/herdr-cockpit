@@ -488,3 +488,45 @@ test("H6: dropping a tab on the Hub header or a Hub entry warns that Hub is lock
     assert.equal(view.tabDrag, null); assert.ok(notified > 0);
   }
 });
+
+// gpui-kit elements are single-use: adding one element to a second parent throws in the real kit.
+function singleUseElement() {
+  const node = { attached: false };
+  const proxy = new Proxy(node, { get(target, key) {
+    if (key === "__single") return target;
+    return (...args) => {
+      if (key === "when" && args[0]) args[1](proxy);
+      if (key === "child" || key === "children") {
+        for (const c of [args[0]].flat()) {
+          const inner = c?.__single;
+          if (!inner) continue;
+          if (inner.attached) throw new Error("element `div` was already added to a parent; elements are single-use values");
+          inner.attached = true;
+        }
+      }
+      return proxy;
+    };
+  } });
+  return proxy;
+}
+
+test("tree rows add every element to exactly one parent", () => {
+  const strictRow = new Function("div", "svg", "image", "h_flex", "run", "shared", "nameElement", "startRename", "renameId", "headTag",
+    "tabIconColor", "machineConnected", "rowDisplay",
+    `${rows.replace(/^import .*;$/gm, "").replace(/^export /gm, "")}\nreturn treeRow;`)(
+    singleUseElement, singleUseElement, singleUseElement, singleUseElement, () => {}, () => ({}),
+    () => singleUseElement(), () => {}, () => null, () => singleUseElement(),
+    tabIconColor, machineConnected, rowDisplay);
+  const view = { machines: [], reconnecting: {}, rebuilt: () => false };
+  const t = {};
+  const pane = { kind: "pane", key: "pane:1", name: "head", sub: "opus", depth: 2, data: {} };
+  const cases = [
+    { ...pane, head: true },
+    { ...pane, head: true, alias: "lead", name: "lead" },
+    { ...pane, key: "pane:2", name: "worker", sub: "sonnet" },
+    { ...pane, key: "hub:1", head: true, hub: true },
+    { kind: "tab", id: "a", key: "tab:a", name: "Tab", depth: 1, data: {} },
+    { kind: "space", id: "s", key: "space:s", name: "Space", depth: 0, data: { order: 0 } },
+  ];
+  for (const row of cases) assert.doesNotThrow(() => strictRow(view, row, t), row.key);
+});

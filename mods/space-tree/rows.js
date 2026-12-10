@@ -41,7 +41,7 @@ export function treeRow(view, row, t) {
   const name = row.hub ? row.name : tag && !row.alias ? tag : nameElement(view, row, t);
   const trailingTag = tag && row.alias ? tag : null;
   // With a trailing pill the alias shrinks and truncates first; the pill and model text keep their width.
-  const paneName = trailingTag ? div().flex_1().min_w(0).truncate().text_size(12).text_color(t.foreground).child(name)
+  const paneName = () => trailingTag ? div().flex_1().min_w(0).truncate().text_size(12).text_color(t.foreground).child(name)
     : div().flex_none().min_w(0).max_w_3_5().truncate().text_size(12).text_color(t.foreground).child(name);
   const main = h_flex().w_full().min_w(0).items_center().gap(row.kind === "pane" ? 6 : 5)
     .child(div().w(row.kind === "space" && !row.data.parentId ? 3 : 9).h(17).self_start().mt(-4).flex_none()
@@ -51,7 +51,7 @@ export function treeRow(view, row, t) {
       .on_click((_e, cx) => { cx.stop_propagation(); view.toggle(row, cx); })
       .child(svg(asset(row.open ? "chevron-down" : "chevron-right")).size(12).text_color(t.dim)) : div().w(12).flex_none())
     .when(row.kind !== "space" || !!row.data.parentId, el => el.child(icon(row, t)))
-    .child(row.kind === "pane" ? paneName : row.kind === "space" ? div().flex_1().min_w(0).text_size(12.5).text_color(t.muted ?? t.dim).child(name) : name)
+    .child(row.kind === "pane" ? paneName() : row.kind === "space" ? div().flex_1().min_w(0).text_size(12.5).text_color(t.muted ?? t.dim).child(name) : name)
     .when(Boolean(trailingTag), el => el.child(trailingTag))
     .when(row.kind === "pane", el => el.child(subLabel(row, t, Boolean(trailingTag))));
   const display = rowDisplay(row);
