@@ -26,7 +26,9 @@ function setup(options = {}) {
     props: () => ({}), localStorage: { getItem() { return null; } },
     createPollGate: () => poll.createPollGate({ now: () => h.now }),
     nextCommand: () => new Promise(() => {}), spaces: () => [], panes: () => [],
-    machines: () => { if (h.fail === 'machines') { h.fail = null; throw new Error('machines'); }
+    machines: () => { if (h.fail === 'machines-hostile') { h.fail = null;
+        throw { get message() { throw new Error('hostile getter'); } }; }
+      if (h.fail === 'machines') { h.fail = null; throw new Error('machines'); }
       return h.machineNames.map(name => ({ name })); },
     hudDataProblem, snapshotProblem, mergeHuds: snapshots => { if (h.fail === 'merge') { h.fail = null; throw new Error('merge'); }
       return mergeHuds(snapshots); },
@@ -132,6 +134,22 @@ for (const failure of ['exec', 'json', 'machines', 'merge', 'shared', 'shared-al
     assert.deepEqual(h.errors, []);
   });
 }
+
+test('pollFailureReason never throws on a throwing message getter or a Symbol message', () => {
+  const hostile = { get message() { throw new Error('boom'); } };
+  assert.equal(typeof poll.pollFailureReason(hostile), 'string');
+  assert.ok(poll.pollFailureReason(hostile).length > 0);
+  assert.equal(typeof poll.pollFailureReason({ message: Symbol('x') }), 'string');
+  assert.equal(typeof poll.pollFailureReason(Symbol('y')), 'string');
+});
+
+test('a batch catch with a hostile error still sets batchError and hub.lastError', async () => {
+  const h = setup({ fail: 'machines-hostile' });
+  await settle();
+  assert.ok(h.tree.batchError);
+  assert.ok(h.shared.get('hub.lastError'));
+  assert.deepEqual(h.errors, []);
+});
 
 test('a superseded poll cannot overwrite snapshots, cached labels, or merged hud', async () => {
   const pending = [];

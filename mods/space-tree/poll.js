@@ -25,8 +25,13 @@ export function createPollGate({ now = Date.now, staleMs = POLL_STALE_MS } = {})
 
 const REASON_MAX = 80;
 
+// Never throws: a Symbol or a throwing message getter still yields text.
+export function describeError(error) {
+  try { return String(error?.message ?? error); } catch { return "unknown error"; }
+}
+
 export function pollFailureReason(error) {
-  const text = String(error?.message ?? error).replace(/\s+/g, " ").trim() || "unknown";
+  const text = describeError(error).replace(/\s+/g, " ").trim() || "unknown";
   return text.length > REASON_MAX ? text.slice(0, REASON_MAX) + "…" : text;
 }
 

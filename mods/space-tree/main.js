@@ -4,7 +4,7 @@ import { spaces, machines, panes, terminals, run, exec, shared, setShared, theme
 import Plumbing from "./plumbing.js";
 import Hub from "./hub.js";
 import { mergeHuds, hudDataProblem, snapshotProblem } from "./hub-model.js";
-import { createPollGate, withTimeout, HUD_EXEC_TIMEOUT_MS, pollFailureReason, summarizePollFailures } from "./poll.js";
+import { createPollGate, withTimeout, HUD_EXEC_TIMEOUT_MS, pollFailureReason, summarizePollFailures, describeError } from "./poll.js";
 import { buildTree, aliasKey, machineId, rowId, pruneFolded, assignSectionColors, SECTION_PALETTE } from "./model.js";
 import { clearDrag, beginTabDrag, hoverTabTarget, dropTab } from "./drag.js";
 import { treeRow, hubRow, nexusRow } from "./rows.js";
@@ -13,10 +13,6 @@ import { menuView } from "./tree-menu.js";
 
 const NEXUS_DIALOG_W = 640, NEXUS_DIALOG_H = 420, NEXUS_HEADER_PX = 26;
 const NEXUS_HEARTBEAT_MS = 2500, NEXUS_OPEN_GRACE_MS = 1500, NEXUS_RECORD_MS = 400;
-// Never throws: a Symbol or a throwing message getter still yields text.
-const describeError = e => {
-  try { return String(e?.message ?? e); } catch { return "unknown error"; }
-};
 const formatAge = ms => {
   const s = Math.max(0, Math.round(ms / 1000));
   return s < 60 ? `${s}s ago` : s < 3600 ? `${Math.floor(s / 60)}m ago` : `${Math.floor(s / 3600)}h ago`;
