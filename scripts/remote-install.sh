@@ -23,6 +23,10 @@ for machine in value["machines"]:
     if machine.get("state") == "connected":
         print(machine.get("name") or machine["id"])
 ')
+if [[ -z "$connected" ]]; then
+    echo 'no connected machines' >&2
+    exit 2
+fi
 print_command() {
     printf '+ '
     printf '%q ' "$@"
@@ -34,13 +38,22 @@ run() {
 # hc file write takes at most 8 MB per call: send 7 MB parts, join them remotely and
 # install only when the joined file has the local sha256.
 upload() {
-    local machine=$1 binary=$2 parts sum part n=0 remote=.local/bin/herdr-hud
+    local machine=$1 binary=$2 parts sum part upload_status n=0 remote=.local/bin/herdr-hud
     parts=$(mktemp -d) || return 1
     split -b 7m "$binary" "$parts/p." || { rm -rf "$parts"; return 1; }
     sum=$(shasum -a 256 "$binary" | cut -d' ' -f1)
     for part in "$parts"/p.*; do
-        hc file write --on "$machine" "$remote.part.$n" < "$part" >/dev/null || { rm -rf "$parts"; return 1; }
-        n=$((n + 1))
+        if hc file write --on "$machine" "$remote.part.$n" < "$part" >/dev/null; then
+            n=$((n + 1))
+        else
+            upload_status=$?
+            if ! hc exec --on "$machine" sh -c 'rm -f "$HOME"/.local/bin/herdr-hud.part.*'; then
+                echo "$machine: could not clean up remote upload parts" >&2
+            fi
+            rm -rf "$parts"
+            echo "$machine: upload of part $n failed (exit $upload_status)" >&2
+            return "$upload_status"
+        fi
     done
     rm -rf "$parts"
     hc exec --on "$machine" sh -c '

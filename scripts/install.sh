@@ -127,6 +127,50 @@ for name, expected in legacy.items():
         shutil.rmtree(folder)
 PYLEGACY
 }
+backup_layout() {
+    python3 - "$1" "$layout_backups" <<'PYLAYOUT'
+import os, pathlib, re, shutil, sys, tempfile, time
+
+source, backups = map(pathlib.Path, sys.argv[1:])
+backups.mkdir(parents=True, exist_ok=True)
+seconds, nanos = divmod(time.time_ns(), 10**9)
+timestamp = time.strftime("%Y%m%dT%H%M%S", time.gmtime(seconds)) + f".{nanos:09d}Z"
+backup = backups / f"{source.name}.{timestamp}"
+with tempfile.NamedTemporaryFile(dir=backups, prefix=".layout-") as staged:
+    with source.open("rb") as installed:
+        shutil.copyfileobj(installed, staged)
+    staged.flush()
+    # Publish the completed backup without replacing an existing one.
+    os.link(staged.name, backup)
+pattern = re.compile(re.escape(source.name) + r"\.\d{8}T\d{6}\.\d{9}Z")
+versions = sorted(path for path in backups.iterdir()
+                  if pattern.fullmatch(path.name) and path.is_file() and not path.is_symlink())
+for expired in versions[:-3]:
+    try:
+        expired.unlink()
+    except FileNotFoundError:
+        # Another installer may already have pruned this version.
+        pass
+print("Backed up layout: " + str(backup))
+PYLAYOUT
+}
+copy_layouts() {
+    local source destination
+    for source in "$root"/layouts/*.json; do
+        [ -f "$source" ] || continue
+        destination="$app/layouts/${source##*/}"
+        if [ -e "$destination" ] && ! cmp -s "$source" "$destination"; then
+            if "$dry_run"; then
+                echo "Back up $destination to $layout_backups"
+            else
+                backup_layout "$destination"
+            fi
+        fi
+        if ! "$dry_run"; then cp "$source" "$destination"; fi
+    done
+    if "$dry_run"; then echo "Copy custom layouts: $app/layouts"; fi
+}
+layout_backups="$app/backups/herdr-cockpit/layouts"
 merge_keys validate
 # Themes: only the shipped names; never replace a different file unless --force.
 theme_names='styx asphodel elysium'
@@ -154,7 +198,6 @@ else
 fi
 if "$dry_run"; then
     if "$build"; then echo "Build hud/cmd/herdr-hud for $goos/$goarch"; else echo "Use prebuilt $prebuilt"; fi
-    echo "Install helper: $HOME/.local/bin/herdr-hud"
     if [ "$goos" = darwin ] && command -v swiftc >/dev/null; then
         echo "Build herdr-listen"
         if [ "${HERDR_SKIP_LISTEN_PREPARE:-}" = 1 ]; then
@@ -166,7 +209,7 @@ if "$dry_run"; then
         echo "Skip herdr-listen (needs macOS swiftc)"
     fi
     echo "Sync custom mods: $app/mods (exclude tests and editor files)"
-    echo "Copy custom layouts: $app/layouts"
+    copy_layouts
     merge_keys dry-run
     legacy_mods dry-run
     for name in $themes_to_copy; do
@@ -176,6 +219,7 @@ if "$dry_run"; then
             echo "Theme $name: copy to $app/themes/$name.json"
         fi
     done
+    echo "Install helper: $HOME/.local/bin/herdr-hud"
     exit 0
 fi
 scratch=$(mktemp -d)
@@ -194,8 +238,6 @@ trap 'rm -f "${helper_tmp:-}"; rm -rf "$scratch"' EXIT
 cp "$scratch/herdr-hud" "$helper_tmp"
 if [ "$goos" = darwin ]; then xattr -d com.apple.quarantine "$helper_tmp" 2>/dev/null || true; fi
 chmod 755 "$helper_tmp"
-mv -f "$helper_tmp" "$HOME/.local/bin/herdr-hud"
-if [ "$goos" = darwin ]; then xattr -d com.apple.quarantine "$HOME/.local/bin/herdr-hud" 2>/dev/null || true; fi
 if [ "$goos" = darwin ] && command -v swiftc >/dev/null; then
     echo "Build herdr-listen"
     if swiftc -O "$root/hud/listen-macos/main.swift" "$root/hud/listen-macos/LaughFilter.swift" "$root/hud/listen-macos/TranscriptKeeper.swift" "$root/hud/listen-macos/AnalyzerSpeech.swift" -o "$scratch/herdr-listen" \
@@ -229,10 +271,7 @@ for mod in "$root"/mods/*; do
     mkdir -p "$app/mods/${mod##*/}"
     rsync -a --delete --exclude='*.test.mjs' --exclude=package.json --exclude=gpui-kit.d.ts --exclude=jsconfig.json "$mod/" "$app/mods/${mod##*/}/"
 done
-for layout in "$root"/layouts/*.json; do
-    [ -f "$layout" ] || continue
-    cp "$layout" "$app/layouts/"
-done
+copy_layouts
 merge_keys write
 legacy_mods write
 if [ -n "$themes_to_copy" ]; then
@@ -241,4 +280,5 @@ if [ -n "$themes_to_copy" ]; then
         cp "$root/themes/$name.json" "$app/themes/$name.json"
     done
 fi
+mv -f "$helper_tmp" "$HOME/.local/bin/herdr-hud"
 echo "Installed herdr-hud and cockpit files. Select cockpit in the layout chooser."
