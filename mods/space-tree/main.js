@@ -99,7 +99,14 @@ export default class SpaceTree extends Plumbing {
     for (const machine of names) if (!this.machineGen.has(machine)) this.machineGen.set(machine, ++this.machineGenNext);
     let pruned = false;
     for (const machine of [...this.pollFailures.keys()]) if (!names.includes(machine)) { this.pollFailures.delete(machine); pruned = true; }
-    if (pruned) this.refreshOrchError();
+    if (pruned) {
+      this.refreshOrchError();
+      // Only remaining machines' failures keep the header warning.
+      if (this.orchStale && this.pollFailures.size === 0) {
+        this.orchStale = false;
+        try { setShared("hub.stale", false); } catch {}
+      }
+    }
     const snapshots = this.hub?.snapshots;
     if (snapshots) for (const machine of [...snapshots.keys()]) if (!names.includes(machine)) snapshots.delete(machine);
     return names;
@@ -117,19 +124,21 @@ export default class SpaceTree extends Plumbing {
   }
 
   async pollMachine(cx, machine, token) {
-    const previous = this.hudInflight.get(machine), startedAt = Date.now();
+    const startedAt = Date.now();
     this.machineGen ??= new Map();
     if (!this.machineGen.has(machine)) this.syncMachines();
     const generation = this.machineGen.get(machine);
+    // Keyed by generation: a re-added machine is not blocked by its old exec.
+    const key = `${machine ?? ""}#${generation}`, previous = this.hudInflight.get(key);
     // The host cannot cancel exec, so a timed-out poll keeps its guard; keep its cause too.
     if (previous) {
       if (!this.pollFailures.has(machine)) this.pollFailures.set(machine, "previous poll still running");
       return false;
     }
     const attempt = { startedAt };
-    this.hudInflight.set(machine, attempt);
+    this.hudInflight.set(key, attempt);
     const release = () => {
-      if (this.hudInflight.get(machine) === attempt) this.hudInflight.delete(machine);
+      if (this.hudInflight.get(key) === attempt) this.hudInflight.delete(key);
     };
     let pending;
     try {

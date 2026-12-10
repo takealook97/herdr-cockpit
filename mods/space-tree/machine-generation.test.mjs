@@ -63,3 +63,35 @@ test('an attempt started before remove and re-add drops its error', async () => 
   assert.equal(h.tree.orchError ?? null, null);
   h.tree.pollGate.end(token);
 });
+
+test('a re-added machine polls while the old generation exec is still pending', async () => {
+  const calls = [];
+  const h = setup((_c, _a, { on }) => {
+    if (calls.push(on) === 1) return new Promise(() => {});
+    return Promise.resolve({ code: 0, stdout: JSON.stringify({ runs: [], terminals: [{ address: 'x' }] }) });
+  });
+  const token = h.tree.pollGate.begin();
+  h.tree.syncMachines();
+  const old = h.tree.pollMachine(h.cx, 'remote', token);
+  h.setNames([]);
+  h.tree.syncMachines();
+  h.setNames(['remote']);
+  h.tree.syncMachines();
+  assert.equal(await h.tree.pollMachine(h.cx, 'remote', token), true);
+  assert.equal(calls.length, 2);
+  assert.equal(h.tree.hub.snapshots.has('remote'), true);
+  void old;
+  h.tree.pollGate.end(token);
+});
+
+test('the header warning clears at once when the only failed machine retires', async () => {
+  const h = setup((_c, _a, { on }) => Promise.resolve(on ? { code: 3, stdout: '' } : { code: 0, stdout: JSON.stringify({ runs: [], terminals: [] }) }));
+  h.tree.refreshOrch(h.cx);
+  await Promise.all(h.spawned);
+  assert.equal(h.tree.orchStale, true);
+  const held = h.tree.pollGate.begin();
+  h.setNames([]);
+  h.tree.refreshOrch(h.cx);
+  assert.equal(h.tree.orchStale, false);
+  h.tree.pollGate.end(held);
+});

@@ -617,6 +617,11 @@ func hudReplyFromEntry(entry hudCacheEntry, a HUDAccount, now time.Time, failure
 		r.Stale = true
 		r.Error, r.ErrorKind = "HTTP 429", "rate_limited"
 		return r, true
+	case entry.Error != "" && r.FiveHour == nil && r.Weekly == nil:
+		// No usable windows to show: keep reporting the stored failure, but
+		// let the next poll fetch again.
+		r.Stale, r.Error, r.ErrorKind = true, entry.Error, entry.Account.ErrorKind
+		return r, false
 	}
 	r.Stale = false
 	r.Error, r.ErrorKind = "", ""
