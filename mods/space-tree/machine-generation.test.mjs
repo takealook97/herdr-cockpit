@@ -3,13 +3,14 @@ import assert from 'node:assert/strict';
 import { load } from './host.test.mjs';
 import * as poll from './poll.js';
 import { beginTabDrag } from './drag.js';
+import { mergeHuds } from './hub-model.js';
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
 function setup(exec) {
   let names = ['remote'];
   const Tree = load(new URL('./main.js', import.meta.url), 'SpaceTree', {
-    ...poll, Plumbing: class {}, Date, panes: () => [], setShared() {}, exec,
+    ...poll, mergeHuds, Plumbing: class {}, Date, panes: () => [], setShared() {}, exec,
     machines: () => names.map(name => ({ name })), spaces: () => [],
   });
   const tree = new Tree();
@@ -94,4 +95,26 @@ test('the header warning clears at once when the only failed machine retires', a
   h.tree.refreshOrch(h.cx);
   assert.equal(h.tree.orchStale, false);
   h.tree.pollGate.end(held);
+});
+
+test('a batch drops an old generation failure when the machine is removed and re-added', async () => {
+  let resolveLocal;
+  const h = setup((_c, _a, { on }) => on
+    ? Promise.resolve({ code: 3, stdout: '' })
+    : new Promise(resolve => { resolveLocal = resolve; }));
+  h.tree.orchStale = false;
+  h.tree.hub.sync = () => {};
+  h.tree.lastModel = {};
+  h.tree.refreshOrch(h.cx);
+  await settle();
+  assert.match(h.tree.staleText(), /remote/);
+  h.setNames([]);
+  h.tree.refreshOrch(h.cx);
+  h.setNames(['remote']);
+  h.tree.refreshOrch(h.cx);
+  assert.equal(h.tree.staleText(), '');
+  resolveLocal({ code: 0, stdout: JSON.stringify({ runs: [], terminals: [] }) });
+  await Promise.all(h.spawned);
+  assert.equal(h.tree.staleText(), '');
+  assert.equal(h.tree.orchStale, false);
 });
