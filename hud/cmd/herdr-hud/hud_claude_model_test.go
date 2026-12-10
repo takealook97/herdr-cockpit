@@ -73,6 +73,7 @@ func TestHUDClaudeTranscriptModel(t *testing.T) {
 
 func TestHUDClaudeVersionedExecutableResolve(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	home := t.TempDir()
 	dir := filepath.Join(home, "projects", "-fixture")
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -111,6 +112,7 @@ func TestHUDClaudeLiveOverride(t *testing.T) {
 	// Race-enabled suites can delay fixture subprocess startup under load.
 	// Keep the production deadline separate from this source-precedence test.
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	home := t.TempDir()
 	dir := filepath.Join(home, "projects", "-fixture")
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -433,6 +435,7 @@ func TestHUDClaudeResolverFallbackIntegration(t *testing.T) {
 	resetHUDCatalog(t)
 	home, cwd, bin := t.TempDir(), t.TempDir(), t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	home = filepath.Join(home, ".claude")
 	if err := os.MkdirAll(home, 0700); err != nil {
 		t.Fatal(err)
@@ -528,6 +531,7 @@ func TestHUDClaudeSettingsModelSanitization(t *testing.T) {
 func TestHUDClaudeFallbackRequiresDetailAndProcess(t *testing.T) {
 	home, bin := t.TempDir(), t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	t.Setenv("PATH", bin)
 	if err := os.MkdirAll(filepath.Join(home, ".claude"), 0700); err != nil {
 		t.Fatal(err)
@@ -582,9 +586,15 @@ func TestHUDClaudeBanner(t *testing.T) {
 }
 
 func TestHUDClaudeStartupBannerFallback(t *testing.T) {
+	// Shell-script fakes can exceed the production deadlines on a loaded machine;
+	// this test checks resolution, not deadlines, so widen both.
+	oldChild := hudClaudeBannerChildTimeout
+	hudClaudeBannerChildTimeout = 10 * time.Second
+	defer func() { hudClaudeBannerChildTimeout = oldChild }()
 	for _, mode := range []string{"head", "argv", "worker", "env-worker", "transcript", "absent", "no-effort", "sonnet-no-effort", "get-failed"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
+			t.Setenv("XDG_CACHE_HOME", t.TempDir())
 			home, bin := t.TempDir(), t.TempDir()
 			if err := os.WriteFile(filepath.Join(home, "settings.json"), []byte(`{"model":"sonnet-5.5","effortLevel":"low"}`), 0600); err != nil {
 				t.Fatal(err)
@@ -636,7 +646,7 @@ func TestHUDClaudeStartupBannerFallback(t *testing.T) {
 				if mode == "worker" {
 					out.Runs = []HUDRun{{Workers: []HUDWorker{{Terminal: "t1", Model: "catalog", Effort: "max"}}}}
 				}
-				hudResolveClaudeModels(context.Background(), &out)
+				hudResolveClaudeModelsWithin(context.Background(), &out, 20*time.Second)
 				wantModel, wantEffort := "opus-5.5", "high"
 				switch mode {
 				case "argv":
@@ -685,6 +695,7 @@ func TestHUDClaudeScreenBufferBounded(t *testing.T) {
 
 func TestHUDClaudeBannerDeadlineAndCache(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	bin := t.TempDir()
 	count := filepath.Join(t.TempDir(), "reads")
 	t.Setenv("READ_COUNT", count)
@@ -726,6 +737,7 @@ func TestHUDClaudeBannerRetry(t *testing.T) {
 			hudClaudeBannerChildTimeout = 2 * time.Second
 			t.Cleanup(func() { hudClaudeBannerChildTimeout = timeout })
 			t.Setenv("HOME", t.TempDir())
+			t.Setenv("XDG_CACHE_HOME", t.TempDir())
 			bin := t.TempDir()
 			t.Setenv("PATH", bin)
 			marker := filepath.Join(t.TempDir(), "read")
@@ -767,6 +779,7 @@ func TestHUDClaudeBannerRetry(t *testing.T) {
 
 func TestHUDClaudeBannerParentDeadline(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	bin := t.TempDir()
 	marker := filepath.Join(t.TempDir(), "read")
 	t.Setenv("PATH", bin)
