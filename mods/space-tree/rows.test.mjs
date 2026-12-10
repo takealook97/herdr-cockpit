@@ -55,7 +55,7 @@ test("drop mouse-up on a space or tab row does not also select that row", () => 
     const row = kind === "space"
       ? { kind, id: "target", key: "space:target", name: "Target", data: { order: 1 } }
       : { kind, id: "b", key: "tab:b", space: "source", data: sibling };
-    const view = { orchLoaded: true, tabDrag: { id: "a", space: "source" },
+    const view = { orchLoaded: true, hub: { snapshots: new Map([[null, {}]]) }, tabDrag: { id: "a", space: "source" },
       select: row => api.run(`${row.kind}.select`, { id: row.id }),
       dropTab: (row, cx) => dropTab(view, row, cx, api),
       dropSpace: (row, cx) => dropTab(view, row, cx, api) };

@@ -7,6 +7,7 @@ const tab = { id: "tb1", name: "Custom", named: true, index: 1 };
 const sibling = { id: "other", name: "Other", index: 2 };
 const ps = [{ tab: "other", terminal: "ignore" },
   { tab: "tb1", terminal: "t2" }, { tab: "tb1", terminal: "t1" }];
+const localLoaded = { snapshots: new Map([[null, {}]]) };
 const input = { tab, panes: ps, fromSpace: "sp1", toSpace: "sp2" };
 
 test("move validation refuses each protected, invalid, or empty source", () => {
@@ -156,7 +157,7 @@ test("selection of a third space after parking restores into the source with its
 });
 
 test("drag candidates clear on cancel; editing and busy moves cannot start another drag", () => {
-  const h = harness(), view = { orchLoaded: true }, cx = { notify() {} };
+  const h = harness(), view = { orchLoaded: true, hub: localLoaded }, cx = { notify() {} };
   const row = { id: "tb1", space: "sp1", key: "tab:tb1" };
   beginTabDrag(view, row, cx, h.api); assert.deepEqual(view.tabDrag, { id: "tb1", space: "sp1" });
   hoverTabTarget(view, { kind: "space", id: "sp2", key: "space:sp2" }, cx, h.api);
@@ -172,7 +173,7 @@ test("a tab recorded by an active run moves when it holds no worker", () => {
 });
 
 test("drop on another tab resolves its space and rechecks newly protected orch data", () => {
-  const view = { orchLoaded: true, tabDrag: { id: "tb1", space: "sp1" }, orch: { runs: [{ workers: [{ terminal: "t1" }] }] } };
+  const view = { orchLoaded: true, hub: localLoaded, tabDrag: { id: "tb1", space: "sp1" }, orch: { runs: [{ workers: [{ terminal: "t1" }] }] } };
   const warnings = [], cx = { notify() {} };
   const api = { spaces: () => [{ id: "sp1", tabs: [tab, sibling] }, { id: "sp2", tabs: [{ id: "other", index: 1 }] }],
     panes: () => ps, warn: message => warnings.push(message) };
@@ -183,7 +184,7 @@ test("drop on another tab resolves its space and rechecks newly protected orch d
 
 
 test("dropping on a target tab moves into its space and clears the busy state", () => {
-  const h = harness(), view = { orchLoaded: true, tabDrag: { id: "tb1", space: "sp1" }, orch: {} };
+  const h = harness(), view = { orchLoaded: true, hub: localLoaded, tabDrag: { id: "tb1", space: "sp1" }, orch: {} };
   const cx = { notify() {}, timer: { after: (_ms, fn) => h.queue.push(() => fn(cx)) } };
   assert.equal(dropTab(view, { kind: "tab", id: "target-tab", space: "sp2" }, cx, h.api), true);
   assert.equal(view.movingTab, true); assert.equal(view.tabDrag, null);
@@ -194,7 +195,7 @@ test("dropping on a target tab moves into its space and clears the busy state", 
 });
 
 test("dropping on a space row appends without a tab.move", () => {
-  const h = harness(), view = { orchLoaded: true, tabDrag: { id: "tb1", space: "sp1" }, orch: {} };
+  const h = harness(), view = { orchLoaded: true, hub: localLoaded, tabDrag: { id: "tb1", space: "sp1" }, orch: {} };
   const cx = { notify() {}, timer: { after: (_ms, fn) => h.queue.push(() => fn(cx)) } };
   dropTab(view, { kind: "space", id: "sp2" }, cx, h.api); h.flush();
   assert.equal(h.calls.filter(c => c.command === "tab.move").length, 0);
@@ -226,7 +227,7 @@ test("a command exception stops the sequence and clears the busy state", () => {
 test("drops fail closed before the first orch poll and with stale orch data", () => {
   for (const [flags, text] of [[{}, "orch status not loaded yet; try again in a moment"],
     [{ polling: true }, "orch status not loaded yet; try again in a moment"],
-    [{ orchLoaded: true, pollFailures: new Map([[null, "offline"]]) }, "orch status unavailable: local: offline"]]) {
+    [{ orchLoaded: true, hub: localLoaded, pollFailures: new Map([[null, "offline"]]) }, "orch status unavailable: local: offline"]]) {
     const h = harness(), view = { ...flags, orch: {}, tabDrag: { id: "tb1", space: "sp1" } };
     dropTab(view, { kind: "space", id: "sp2" }, { notify() {} }, h.api);
     assert.deepEqual(h.calls, []);
@@ -238,7 +239,7 @@ test("drops fail closed before the first orch poll and with stale orch data", ()
 test("only valid destinations highlight, and source movability is rechecked on hover", () => {
   const h = harness(), cx = { notify() {} };
   h.spaces.push({ id: "remote/sp3", tabs: [] });
-  const view = { orchLoaded: true, orch: {}, tabDrag: { id: "tb1", space: "sp1" } };
+  const view = { orchLoaded: true, hub: localLoaded, orch: {}, tabDrag: { id: "tb1", space: "sp1" } };
   const valid = { kind: "space", id: "sp2", key: "space:sp2" };
   for (const row of [{ kind: "tab", id: "tb1", space: "sp1" },
     { kind: "space", id: "sp1" }, { kind: "tab", space: "sp1", id: "missing" },
@@ -276,7 +277,7 @@ test("recovery continues past a failed keep and retries until no terminal is par
 
 test("moving the only tab is allowed", () => {
   assert.equal(canMoveTab({ ...input, fromSpace: { id: "sp1", tabs: [tab] } }).ok, true);
-  const h = harness(), view = { orchLoaded: true }, cx = { notify() {} };
+  const h = harness(), view = { orchLoaded: true, hub: localLoaded }, cx = { notify() {} };
   h.spaces[0].tabs = [tab];
   beginTabDrag(view, { id: tab.id, space: "sp1" }, cx, h.api);
   assert.deepEqual(view.tabDrag, { id: tab.id, space: "sp1" });
@@ -293,7 +294,7 @@ test("moving a tab announces when its source space closes", () => {
 });
 
 test("same-space tab drop highlights and reorders by the current 1-based index without parking", () => {
-  const h = harness(), view = { orchLoaded: true, tabDrag: { id: tab.id, space: "sp1" } };
+  const h = harness(), view = { orchLoaded: true, hub: localLoaded, tabDrag: { id: tab.id, space: "sp1" } };
   const row = { kind: "tab", id: sibling.id, space: "sp1", key: "tab:other" };
   const cx = { notify() {} };
   hoverTabTarget(view, row, cx, h.api); assert.equal(view.tabOver, row.key);
@@ -303,7 +304,7 @@ test("same-space tab drop highlights and reorders by the current 1-based index w
 });
 
 test("dropping a tab on itself is a no-op", () => {
-  const h = harness(), view = { orchLoaded: true, tabDrag: { id: tab.id, space: "sp1" } };
+  const h = harness(), view = { orchLoaded: true, hub: localLoaded, tabDrag: { id: tab.id, space: "sp1" } };
   dropTab(view, { kind: "tab", id: tab.id, space: "sp1" }, { notify() {} }, h.api);
   assert.deepEqual(h.calls, []); assert.deepEqual(h.warnings, []);
   assert.equal(view.tabDrag, null);
@@ -325,10 +326,10 @@ test("recovery observes a keep that applies before its dispatch throws", () => {
 
 test('native sibling reorder works offline and for protected sources, while relocation stays guarded', () => {
   const cases = [
-    { flags: {} }, { flags: { orchLoaded: true, pollFailures: new Map([[null, 'offline']]) } },
-    { flags: { orchLoaded: true, orch: { runs: [{ workers: [{ terminal: 't1' }] }] } } },
-    { flags: { orchLoaded: true }, panes: [{ tab: 'tb1', terminal: null }] },
-    { flags: { orchLoaded: true }, panes: [] },
+    { flags: {} }, { flags: { orchLoaded: true, hub: localLoaded, pollFailures: new Map([[null, 'offline']]) } },
+    { flags: { orchLoaded: true, hub: localLoaded, orch: { runs: [{ workers: [{ terminal: 't1' }] }] } } },
+    { flags: { orchLoaded: true, hub: localLoaded }, panes: [{ tab: 'tb1', terminal: null }] },
+    { flags: { orchLoaded: true, hub: localLoaded }, panes: [] },
   ];
   for (const { flags, panes } of cases) for (const [source, target] of [[tab, sibling], [sibling, tab]]) {
     const h = harness(), cx = { notify() {} }, view = { ...flags };
@@ -370,7 +371,7 @@ test('reorder rechecks current indices and existence, and invalid sources cannot
 });
 
 test("H2: a positioned drop follows the anchor tab when it moves during park/keep", () => {
-  const h = harness(), view = { orchLoaded: true, tabDrag: { id: "tb1", space: "sp1" }, orch: {} };
+  const h = harness(), view = { orchLoaded: true, hub: localLoaded, tabDrag: { id: "tb1", space: "sp1" }, orch: {} };
   const cx = { notify() {}, timer: { after: (_ms, fn) => h.queue.push(() => fn(cx)) } };
   dropTab(view, { kind: "tab", id: "target-tab", space: "sp2" }, cx, h.api);
   // Another tab is inserted ahead of the anchor before the move completes.
@@ -382,7 +383,7 @@ test("H2: a positioned drop follows the anchor tab when it moves during park/kee
 });
 
 test("H2: a vanished anchor skips positioning and warns", () => {
-  const h = harness(), view = { orchLoaded: true, tabDrag: { id: "tb1", space: "sp1" }, orch: {} };
+  const h = harness(), view = { orchLoaded: true, hub: localLoaded, tabDrag: { id: "tb1", space: "sp1" }, orch: {} };
   const cx = { notify() {}, timer: { after: (_ms, fn) => h.queue.push(() => fn(cx)) } };
   dropTab(view, { kind: "tab", id: "target-tab", space: "sp2" }, cx, h.api);
   const target = h.spaces.find(s => s.id === "sp2");
@@ -395,7 +396,7 @@ test("H2: a vanished anchor skips positioning and warns", () => {
 
 test("a failing remote machine does not block a local move between local spaces", () => {
   const h = harness(), cx = { notify() {}, timer: { after: (_ms, fn) => h.queue.push(() => fn(cx)) } };
-  const view = { orchLoaded: true, orch: {}, pollFailures: new Map([["deepeet", "ssh: connect to host"]]),
+  const view = { orchLoaded: true, hub: localLoaded, orch: {}, pollFailures: new Map([["deepeet", "ssh: connect to host"]]),
     batchError: null, hudStale: true, orchError: "deepeet: ssh: connect to host", tabDrag: { id: "tb1", space: "sp1" } };
   dropTab(view, { kind: "space", id: "sp2" }, cx, h.api); h.flush();
   assert.deepEqual(h.warnings, []);
@@ -404,8 +405,8 @@ test("a failing remote machine does not block a local move between local spaces"
 
 test("the source machine's own failure, a batch error, or no poll yet refuses the move", () => {
   for (const [flags, text] of [
-    [{ orchLoaded: true, pollFailures: new Map([[null, "helper timed out"]]) }, "orch status unavailable: local: helper timed out"],
-    [{ orchLoaded: true, pollFailures: new Map(), batchError: "exit code 2" }, "orch status unavailable: exit code 2"],
+    [{ orchLoaded: true, hub: localLoaded, pollFailures: new Map([[null, "helper timed out"]]) }, "orch status unavailable: local: helper timed out"],
+    [{ orchLoaded: true, hub: localLoaded, pollFailures: new Map(), batchError: "exit code 2" }, "orch status unavailable: exit code 2"],
     [{ orchLoaded: false, pollFailures: new Map() }, "orch status not loaded yet; try again in a moment"],
   ]) {
     let synced = 0;
@@ -413,4 +414,27 @@ test("the source machine's own failure, a batch error, or no poll yet refuses th
     dropTab(view, { kind: "space", id: "sp2" }, { notify() {} }, h.api);
     assert.deepEqual(h.calls, []); assert.deepEqual(h.warnings, [text]); assert.equal(synced, 1);
   }
+});
+
+test("a remote source with no successful snapshot refuses the move even when another machine loaded", () => {
+  let synced = 0;
+  const h = harness();
+  h.spaces.forEach(s => { s.machine = "newbox"; });
+  const view = { orchLoaded: true, orch: {}, hub: { snapshots: new Map([[null, {}]]) },
+    pollFailures: new Map([["deepeet", "ssh: connect to host"]]), batchError: null,
+    trySyncMachines: () => synced++, tabDrag: { id: "tb1", space: "sp1" } };
+  dropTab(view, { kind: "space", id: "sp2" }, { notify() {} }, h.api);
+  assert.deepEqual(h.calls, []);
+  assert.deepEqual(h.warnings, ["orch status not loaded yet; try again in a moment"]);
+  assert.equal(synced, 1);
+});
+
+test("a local move stays allowed with a local snapshot while another machine fails", () => {
+  const h = harness(), cx = { notify() {}, timer: { after: (_ms, fn) => h.queue.push(() => fn(cx)) } };
+  const view = { orchLoaded: true, orch: {}, hub: { snapshots: new Map([[null, {}]]) },
+    pollFailures: new Map([["deepeet", "ssh: connect to host"]]), batchError: null,
+    tabDrag: { id: "tb1", space: "sp1" } };
+  dropTab(view, { kind: "space", id: "sp2" }, cx, h.api); h.flush();
+  assert.deepEqual(h.warnings, []);
+  assert.ok(h.calls.some(c => c.command === "terminal.park"));
 });

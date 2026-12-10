@@ -169,6 +169,7 @@ function healthy(h) {
   h.tree.orchLoaded = true;
   h.tree.orch = { runs: [], terminals: [] };
   h.tree.pollFailures.clear();
+  h.tree.hub.snapshots.set('remote', {});
   h.tree.updateStale();
 }
 

@@ -13,7 +13,8 @@ function orchBlock(view, machine) {
   if (view.pollFailures?.has(machine)) {
     return `orch status unavailable: ${machine ?? "local"}: ${view.pollFailures.get(machine)}`;
   }
-  return view.orchLoaded ? null : orchWarning;
+  // orchLoaded is global; the source machine itself must have a snapshot.
+  return view.orchLoaded && view.hub?.snapshots?.has(machine) === true ? null : orchWarning;
 }
 function validate(view, source, row, api, spaces = api.spaces()) {
   if (row?.hub || source?.hub) return { ok: false, reason: "Hub is a locked section." };
