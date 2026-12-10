@@ -187,6 +187,14 @@ func hudKeepWindowsWithFailure(stored, failure hudCacheEntry) hudCacheEntry {
 	return merged
 }
 
+// hudKeepFailureWithWindows takes a success's windows and reading time while
+// keeping the stored, later-observed failure.
+func hudKeepFailureWithWindows(stored, success hudCacheEntry) hudCacheEntry {
+	merged := hudKeepWindowsWithFailure(success, stored)
+	merged.StartedAt = success.StartedAt
+	return merged
+}
+
 func hudPruneCache(cache map[string]hudCacheEntry, now time.Time) map[string]hudCacheEntry {
 	out := make(map[string]hudCacheEntry, len(cache))
 	cutoff := now.Add(-hudCacheMaxIdle)

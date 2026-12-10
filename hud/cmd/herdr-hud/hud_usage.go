@@ -452,7 +452,14 @@ func hudMergeCache(updates map[string]hudCacheEntry) error {
 		if entry.Error != "" && existed && !hudFailureIsNewer(prev, entry) {
 			continue
 		}
-		if !hudMergeEntry(prev, existed, entry) {
+		if entry.Error == "" && existed && prev.Error != "" && hudFailureObserved(prev).After(entry.FetchedAt) {
+			// A success read before the stored failure was observed must not
+			// clear it; it may only refresh the windows and reading time.
+			if !hudMergeEntry(prev, existed, entry) {
+				continue
+			}
+			entry = hudKeepFailureWithWindows(prev, entry)
+		} else if !hudMergeEntry(prev, existed, entry) {
 			if entry.Error == "" {
 				continue
 			}

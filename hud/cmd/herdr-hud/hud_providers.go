@@ -124,6 +124,9 @@ func fetchCodexUsage(ctx context.Context, home string) (HUDAccount, error) {
 	}
 	if err = cmd.Start(); err != nil {
 		stdin.Close()
+		if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			return HUDAccount{}, hudKindErr("timeout", "codex app-server start timed out")
+		}
 		return HUDAccount{}, hudKindErr("login", "codex app-server failed to start")
 	}
 	defer func() { stdin.Close(); _ = cmd.Process.Kill(); _ = cmd.Wait() }()
