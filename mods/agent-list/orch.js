@@ -18,6 +18,16 @@ export function workerIndex(hud) {
   return { workers, heads, observers };
 }
 
+const isRecord = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+
+// True only when the payload and every row workerIndex reads are well formed.
+export function validOrchPayload(data) {
+  if (!isRecord(data) || "error" in data || !Array.isArray(data.runs) || !Array.isArray(data.terminals)) return false;
+  const runsOk = data.runs.every((run) => isRecord(run) && (run.workers === undefined || (Array.isArray(run.workers) && run.workers.every(isRecord))));
+  const terminalsOk = data.terminals.every((t) => isRecord(t) && typeof t.address === "string" && (t.labels == null || isRecord(t.labels)));
+  return runsOk && terminalsOk;
+}
+
 export function isHidden(agent, index) {
   return Boolean(agent?.labels?.["hub.observer"]) || Boolean(agent?.labels?.["nexus.voice"]) || index.observers.has(agent?.address) || index.observers.has(agent?.terminal) || index.workers.has(agent?.address) || index.workers.has(agent?.terminal);
 }

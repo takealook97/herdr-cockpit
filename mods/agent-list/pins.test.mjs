@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { workerIndex, freshPanes, indexSignature } from './orch.js';
+import { workerIndex, freshPanes, indexSignature, validOrchPayload } from './orch.js';
 const code = readFileSync(new URL('./main.js', import.meta.url), 'utf8').replace(/^import .*;\n/gm, '').replace('export default ', '');
 
 function harness(outcomes) {
@@ -14,8 +14,8 @@ function harness(outcomes) {
     if (outcome === 'fail') throw new Error('pin refused');
   };
   const localStorage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: (k) => store.delete(k) };
-  const Agents = new Function('View', 'workerIndex', 'freshPanes', 'indexSignature', 'shared', 'exec', 'run', 'notify', 'props', 'localStorage',
-    `${code}; return Agents;`)(class {}, workerIndex, freshPanes, indexSignature, () => null, async () => ({ code: 0, stdout: '{}' }), run, (n) => notices.push(n), () => null, localStorage);
+  const Agents = new Function('View', 'workerIndex', 'freshPanes', 'indexSignature', 'validOrchPayload', 'shared', 'exec', 'run', 'notify', 'props', 'localStorage',
+    `${code}; return Agents;`)(class {}, workerIndex, freshPanes, indexSignature, validOrchPayload, () => null, async () => ({ code: 0, stdout: '{}' }), run, (n) => notices.push(n), () => null, localStorage);
   store.set('pins', JSON.stringify(['t1']));
   const view = new Agents();
   view.init({}, cx);
@@ -24,20 +24,27 @@ function harness(outcomes) {
 }
 const live = (labels = {}) => [{ address: 't1', state: 'live', labels }];
 
-test('a pin that fails once is retried on the next tick and then succeeds', async () => {
+const tickOf = (h) => h.timers.find((t) => t.ms === 5000).fn;
+const tick = (h) => tickOf(h)({ notify() {}, spawn() {} });
+
+test('a pin that fails once is retried only after the timer fires, then succeeds', async () => {
   const h = harness((n) => (n === 1 ? 'fail' : 'ok'));
   h.view.migratePins(live()); await h.settle();
   assert.equal(h.calls.length, 1);
   h.view.migratePins(live()); await h.settle();
+  assert.equal(h.calls.length, 1);
+  tick(h);
+  h.view.migratePins(live()); await h.settle();
   assert.equal(h.calls.length, 2);
   assert.equal(h.notices.length, 0);
+  tick(h);
   h.view.migratePins(live()); await h.settle();
   assert.equal(h.calls.length, 2);
 });
 
-test('a pin that always fails is attempted five times and notifies once', async () => {
+test('a pin that always fails is attempted five times through timer ticks and notifies once', async () => {
   const h = harness(() => 'fail');
-  for (let i = 0; i < 12; i++) { h.view.migratePins(live()); await h.settle(); }
+  for (let i = 0; i < 12; i++) { h.view.migratePins(live()); await h.settle(); h.view.migratePins(live()); await h.settle(); tick(h); }
   assert.equal(h.calls.length, 5);
   assert.equal(h.notices.length, 1);
   assert.deepEqual(JSON.parse(h.store.get('pins')), ['t1']);
@@ -58,7 +65,8 @@ test('the poll timer re-renders so a failed pin is retried', async () => {
   const h = harness(() => 'fail');
   let notified = 0;
   h.view.migratePins(live()); await h.settle();
-  const tick = h.timers.find((t) => t.ms === 5000).fn;
-  tick({ notify() { notified++; }, spawn() {} });
+  tickOf(h)({ notify() { notified++; }, spawn() {} });
+  assert.equal(notified, 1);
+  tickOf(h)({ notify() { notified++; }, spawn() {} });
   assert.equal(notified, 1);
 });

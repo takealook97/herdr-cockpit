@@ -5,13 +5,16 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { exec, agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, props, notify } from "herdr";
 
-import { workerIndex, isHidden, headSuffix, freshPanes, indexSignature } from "./orch.js";
+import { workerIndex, isHidden, headSuffix, freshPanes, indexSignature, validOrchPayload } from "./orch.js";
 
 import { narrow, toggleSidebar, lead, title, RANK, kidStatus, sortOf, SECTION, SECTION_STATUS, duration, icon, sortMenu, statusDot } from "./presentation.js";
 
 const PIN_MIGRATION_ATTEMPTS = 5;
 
 export default class Agents extends View {
+  // Counts applied orch snapshots (shared or own) so an older poll can tell it is stale.
+  snapshotSeq = 0;
+
   init(_props, cx) {
     if (props()?.sortMenu) return;
     this.orch = workerIndex(null);
@@ -28,14 +31,13 @@ export default class Agents extends View {
     this.pinAttempts = new Map();
     this.pinDone = new Set();
     this.pinGaveUp = new Set();
-    this.pinRetry = false;
+    this.pinWaiting = new Set();
     cx.timer.every(50000, (cx) => cx.notify());
   }
 
   // Returns true when `data` is a usable panes payload; the last good index survives otherwise.
   applyOrch(data, cx) {
-    if (data === null || typeof data !== "object" || Array.isArray(data) ||
-        "error" in data || !Array.isArray(data.runs) || !Array.isArray(data.terminals)) return false;
+    if (!validOrchPayload(data)) return false;
     const index = workerIndex(data);
     const signature = indexSignature(index);
     if (signature === this.orchSignature) return true;
@@ -51,20 +53,25 @@ export default class Agents extends View {
 
   loadOrch(cx) {
     const cached = freshPanes(shared('hud.panes.local'));
-    if (cached) {
-      if (this.applyOrch(cached, cx)) this.orchError = null;
+    if (cached && this.applyOrch(cached, cx)) {
+      this.snapshotSeq++;
+      this.orchError = null;
       return;
     }
     if (this.orchLoading) return;
     this.orchLoading = true;
+    const startedAt = this.snapshotSeq;
     cx.spawn(async cx => {
       try {
         const r = await exec("sh", ["-c", 'exec "$HOME/.local/bin/herdr-hud" "$@"', "hud", "panes"], { on: undefined });
+        // A newer snapshot was applied while this poll ran; its result is stale.
+        if (this.snapshotSeq !== startedAt) return;
         if (r.code !== 0) { this.failOrch(`herdr-hud panes exited with code ${r.code}`); return; }
         const data = JSON.parse(r.stdout);
-        if (this.applyOrch(data, cx)) this.orchError = null;
+        if (this.applyOrch(data, cx)) { this.snapshotSeq++; this.orchError = null; }
         else this.failOrch(typeof data?.error === "string" ? data.error : "herdr-hud panes returned an invalid reply");
       } catch (e) {
+        if (this.snapshotSeq !== startedAt) return;
         this.failOrch(e instanceof Error ? e.message : String(e));
       } finally { this.orchLoading = false; }
     });
@@ -110,10 +117,11 @@ export default class Agents extends View {
     this.pinAttempts.delete(address);
     this.pinDone.delete(address);
     this.pinGaveUp.delete(address);
+    this.pinWaiting.delete(address);
   }
 
   startPin(address) {
-    if (this.migratingPins.has(address) || this.pinDone.has(address) || this.pinGaveUp.has(address)) return;
+    if (this.migratingPins.has(address) || this.pinDone.has(address) || this.pinGaveUp.has(address) || this.pinWaiting.has(address)) return;
     const attempts = (this.pinAttempts.get(address) ?? 0) + 1;
     this.pinAttempts.set(address, attempts);
     this.migratingPins.add(address);
@@ -124,15 +132,15 @@ export default class Agents extends View {
   }
 
   pinFailed(address, attempts) {
-    if (attempts < PIN_MIGRATION_ATTEMPTS) { this.pinRetry = true; return; }
+    if (attempts < PIN_MIGRATION_ATTEMPTS) { this.pinWaiting.add(address); return; }
     this.pinGaveUp.add(address);
     notify({ title: "Agent list", body: `Could not migrate the pin for ${address}; the old pin is kept.`, level: "warning", timeout: 5000 });
   }
 
   // A failed pin is retried on a later tick, not in a render loop.
   retryPins(cx) {
-    if (!this.pinRetry) return;
-    this.pinRetry = false;
+    if (!this.pinWaiting.size) return;
+    this.pinWaiting.clear();
     cx.notify();
   }
 

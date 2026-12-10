@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { workerIndex, isHidden, headSuffix } from './orch.js';
+import { workerIndex, isHidden, headSuffix, validOrchPayload } from './orch.js';
 
 test('singular worker includes English working count', () => {
   const index = workerIndex({ runs: [{ head_terminal: 'head', workers: [{ terminal: 't1', status: 'prompted' }] }] });
@@ -44,4 +44,16 @@ test('hides the nexus voice terminal from labels and HUD terminals', () => {
   assert.equal(isHidden({ terminal: 't9' }, index), true);
   assert.equal(isHidden({ address: 't8', labels: { 'nexus.voice': '1' } }, workerIndex(null)), true);
   assert.equal(isHidden({ address: 't1' }, index), false);
+});
+
+test('validOrchPayload accepts well-formed payloads and rejects invalid rows', () => {
+  const ok = { runs: [{ head_terminal: 'h', workers: [{ terminal: 't1', status: 'done' }] }], terminals: [{ address: 't2', labels: { 'hub.observer': 'h' } }, { address: 't3' }] };
+  assert.equal(validOrchPayload(ok), true);
+  assert.equal(validOrchPayload({ runs: [], terminals: [] }), true);
+  const bad = [null, [], 'x', { runs: [] }, { runs: [], terminals: {} }, { error: 'e', runs: [], terminals: [] },
+    { runs: [null], terminals: [] }, { runs: [[]], terminals: [] }, { runs: ['x'], terminals: [] },
+    { runs: [{ workers: 'x' }], terminals: [] }, { runs: [{ workers: [null] }], terminals: [] },
+    { runs: [], terminals: [null] }, { runs: [], terminals: [{}] }, { runs: [], terminals: [{ address: 5 }] },
+    { runs: [], terminals: [{ address: 't', labels: 'x' }] }];
+  for (const data of bad) assert.equal(validOrchPayload(data), false, JSON.stringify(data));
 });
