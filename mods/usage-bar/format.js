@@ -20,6 +20,40 @@ export function formatCouponExpiry(iso, now = new Date()) {
   if (!iso || !Number.isFinite(expires.getTime())) return { text: '—', urgent: false };
   return { text: `~${expires.getMonth() + 1}/${expires.getDate()} ${clock(expires)}`, urgent: expires - now <= 3 * dayMS };
 }
+// Usage cards stay in normal colors through short outages (decision rule 14).
+export const STALE_DIM_MS = 15 * 60 * 1000;
+const REASON_LIMIT = 80;
+const ERROR_LABELS = {
+  expired: 'Login token expired', login: 'Login required', rejected: 'Credentials rejected',
+  rate_limited: 'Rate limited', timeout: 'Timed out', http: 'Service error', bad_response: 'Unexpected response',
+};
+const hasReading = account => Number.isFinite(account?.weekly?.used_pct);
+// A zero Go time ("0001-01-01T00:00:00Z") or an unparsable value is no reading time.
+function readingTime(account) {
+  const at = new Date(account?.checked_at ?? NaN).getTime();
+  return Number.isFinite(at) && at > 0 ? at : null;
+}
+export function shouldDim(account, { now = new Date(), machineFailed = false } = {}) {
+  if (!hasReading(account)) return true;
+  if (account.error_kind === 'login' || account.error_kind === 'rejected') return true;
+  if (!account.error && !account.stale && !machineFailed) return false;
+  const at = readingTime(account);
+  return at === null || now - at > STALE_DIM_MS;
+}
+export function failureReason(account, { machineFailed = false, warning } = {}) {
+  const error = typeof account?.error === 'string' ? account.error : '';
+  const base = error ? ERROR_LABELS[account.error_kind] ?? error.slice(0, REASON_LIMIT)
+    : machineFailed ? 'Helper unavailable' : account?.stale ? 'Stale reading' : null;
+  if (!base) return null;
+  const at = readingTime(account);
+  const parts = [base];
+  if (typeof account?.stale_reason === 'string' && account.stale_reason) {
+    parts.push(account.stale_reason.slice(0, REASON_LIMIT));
+  }
+  if (at !== null) parts.push(`updated ${clock(new Date(at))}`);
+  if (typeof warning === 'string' && warning) parts.push(warning.slice(0, REASON_LIMIT));
+  return parts.join(' · ');
+}
 export function formatBytes(bytes) {
   if (!Number.isFinite(bytes) || bytes < 0) return '—';
   return `${Number((bytes / 1024 ** 3).toFixed(1))}G`;
