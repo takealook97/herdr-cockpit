@@ -379,6 +379,9 @@ type hudCacheEntry struct {
 	RetryAt   time.Time  `json:"retry_at,omitempty"`
 	FailAt    time.Time  `json:"fail_at,omitempty"`
 	Error     string     `json:"error,omitempty"`
+	// ObservedAt is when a failure was observed; it orders failures against
+	// successes and other failures, including 429s whose FailAt is zero.
+	ObservedAt time.Time `json:"observed_at,omitempty"`
 	// StartedAt and Status only travel from a fetch to hudMergeCache.
 	StartedAt time.Time `json:"-"`
 	Status    int       `json:"-"`
@@ -446,6 +449,9 @@ func hudMergeCache(updates map[string]hudCacheEntry) error {
 	var events []hudUsageEvent
 	for key, entry := range updates {
 		prev, existed := cache[key]
+		if entry.Error != "" && existed && !hudFailureIsNewer(prev, entry) {
+			continue
+		}
 		if !hudMergeEntry(prev, existed, entry) {
 			if entry.Error == "" {
 				continue
@@ -538,6 +544,7 @@ func hudCachedUsageReport(ctx context.Context, accounts []HUDAccount, age time.D
 				value, err = fetch(ctx, a.Home)
 			}
 			if err != nil {
+				observedAt := time.Now()
 				if exists {
 					a = hudOverlay(entry.Account, a)
 				}
@@ -548,6 +555,7 @@ func hudCachedUsageReport(ctx context.Context, accounts []HUDAccount, age time.D
 				entry.Account.Terminals = []string{}
 				entry.Error = a.Error
 				entry.RetryAt = time.Time{}
+				entry.ObservedAt = observedAt
 				// Compare against the cache snapshot, not the attempt start: an
 				// overlapping poll may have stored a newer success since then.
 				entry.StartedAt, entry.Status = snapshotAt, hudErrorStatus(err)
@@ -555,11 +563,11 @@ func hudCachedUsageReport(ctx context.Context, accounts []HUDAccount, age time.D
 				if errors.As(err, &rate) {
 					entry.FailAt = time.Time{}
 					entry.RetryAt = rate.RetryAt
-					if entry.RetryAt.After(now.Add(time.Hour)) {
-						entry.RetryAt = now.Add(time.Hour)
+					if entry.RetryAt.After(observedAt.Add(time.Hour)) {
+						entry.RetryAt = observedAt.Add(time.Hour)
 					}
 				} else {
-					entry.FailAt = now
+					entry.FailAt = observedAt
 				}
 				mu.Lock()
 				updates[key] = entry

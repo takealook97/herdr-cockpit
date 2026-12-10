@@ -155,6 +155,22 @@ func hudMergeEntry(stored hudCacheEntry, existed bool, update hudCacheEntry) boo
 	return !stored.FetchedAt.After(update.FetchedAt)
 }
 
+// hudFailureObserved is when a failure entry's failure was seen.
+func hudFailureObserved(e hudCacheEntry) time.Time {
+	if !e.ObservedAt.IsZero() {
+		return e.ObservedAt
+	}
+	return e.FailAt
+}
+
+// hudFailureIsNewer reports whether a failure update was observed after both
+// the stored success reading and the stored failure; older failures are
+// dropped entirely, with no metadata change and no event.
+func hudFailureIsNewer(stored, failure hudCacheEntry) bool {
+	at := hudFailureObserved(failure)
+	return at.After(stored.FetchedAt) && at.After(hudFailureObserved(stored))
+}
+
 // hudKeepWindowsWithFailure keeps a newer stored reading's windows and reading
 // time while still recording the overlapping failure's error details.
 func hudKeepWindowsWithFailure(stored, failure hudCacheEntry) hudCacheEntry {
@@ -165,6 +181,7 @@ func hudKeepWindowsWithFailure(stored, failure hudCacheEntry) hudCacheEntry {
 	merged.Error = failure.Error
 	merged.FailAt = failure.FailAt
 	merged.RetryAt = failure.RetryAt
+	merged.ObservedAt = failure.ObservedAt
 	merged.StartedAt = failure.StartedAt
 	merged.Status = failure.Status
 	return merged

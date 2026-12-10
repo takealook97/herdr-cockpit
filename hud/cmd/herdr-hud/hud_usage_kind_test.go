@@ -497,3 +497,89 @@ func TestRV2CodexOversizeMalformedLine(t *testing.T) {
 		t.Fatalf("kind = %q err = %v", kind, err)
 	}
 }
+
+// Poll A fetches two accounts; the first returns 401, the second blocks A's
+// merge. Poll B then stores a success for the first account. A's older
+// rejection must not dim B's reading or log an event.
+func TestRV3OlderRejectionAfterSuccess(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	first := HUDAccount{Provider: "claude", Home: "/fake/one", ID: "1"}
+	second := HUDAccount{Provider: "claude", Home: "/fake/two", ID: "2"}
+	failed, release := make(chan struct{}), make(chan struct{})
+	slow := map[string]hudFetchFunc{"claude": func(_ context.Context, home string) (HUDAccount, error) {
+		if home == first.Home {
+			defer close(failed)
+			return HUDAccount{}, &hudKindError{Kind: "rejected", Status: 401, Msg: "login required"}
+		}
+		<-release
+		return HUDAccount{FiveHour: &HUDWindow{Used: 1}}, nil
+	}}
+	fast := map[string]hudFetchFunc{"claude": func(context.Context, string) (HUDAccount, error) {
+		time.Sleep(20 * time.Millisecond) // the success is observed after A's rejection
+		return HUDAccount{FiveHour: &HUDWindow{Used: 9}}, nil
+	}}
+	done := make(chan struct{})
+	go func() { hudCachedUsage(context.Background(), []HUDAccount{first, second}, 0, true, slow); close(done) }()
+	<-failed
+	hudCachedUsage(context.Background(), []HUDAccount{first}, 0, true, fast)
+	close(release)
+	<-done
+	next := hudCachedUsage(context.Background(), []HUDAccount{first}, 0, false, fast)
+	if next[0].Stale || next[0].ErrorKind != "" || next[0].FiveHour == nil || next[0].FiveHour.Used != 9 {
+		t.Fatalf("older rejection dimmed newer success: %+v", next[0])
+	}
+	raw, _ := os.ReadFile(hudEventsPath())
+	if strings.Contains(string(raw), `"kind":"rejected"`) {
+		t.Fatalf("older rejection logged: %s", raw)
+	}
+}
+
+func TestRV3OutOfOrderFailureEvents(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	key := "claude|/fake"
+	at := time.Now()
+	merge := func(e hudCacheEntry) {
+		t.Helper()
+		if err := hudMergeCache(map[string]hudCacheEntry{key: e}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fail := func(kind string, observed time.Time) hudCacheEntry {
+		return hudCacheEntry{Account: HUDAccount{Provider: "claude", Error: kind, ErrorKind: kind}, Error: kind, FailAt: observed, ObservedAt: observed, StartedAt: at.Add(-2 * time.Second)}
+	}
+	merge(hudCacheEntry{Account: HUDAccount{Provider: "claude", FiveHour: &HUDWindow{Used: 5}}, FetchedAt: at, StartedAt: at})
+	merge(fail("rejected", at.Add(time.Second)))
+	merge(fail("timeout", at.Add(-time.Second)))
+	merge(fail("rejected", at.Add(2*time.Second)))
+	var kinds []string
+	for _, line := range hudKindReadEvents(t) {
+		for _, k := range []string{"rejected", "timeout", "ok"} {
+			if strings.Contains(line, `"kind":"`+k+`"`) {
+				kinds = append(kinds, k)
+			}
+		}
+	}
+	if strings.Join(kinds, ",") != "rejected" {
+		t.Fatalf("events = %v", kinds)
+	}
+	got := hudReadCache()[key]
+	if got.Account.ErrorKind != "rejected" || !got.FailAt.Equal(at.Add(2*time.Second)) || got.Account.FiveHour == nil {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestRV3IdenticalOverlappingRejections(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	key := "claude|/fake"
+	at := time.Now()
+	for i := 1; i <= 2; i++ {
+		obs := at.Add(time.Duration(i) * time.Second)
+		e := hudCacheEntry{Account: HUDAccount{Provider: "claude", Error: "x", ErrorKind: "rejected"}, Error: "x", FailAt: obs, ObservedAt: obs, StartedAt: at}
+		if err := hudMergeCache(map[string]hudCacheEntry{key: e}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := len(hudKindReadEvents(t)); n != 1 {
+		t.Fatalf("events = %d", n)
+	}
+}
