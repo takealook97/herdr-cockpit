@@ -3,7 +3,7 @@ import { h_flex, v_flex } from "gpui-base";
 import { spaces, machines, panes, terminals, run, exec, shared, setShared, theme, openOverlay, closeOverlay, nextCommand, props, notify } from "herdr";
 import Plumbing from "./plumbing.js";
 import Hub from "./hub.js";
-import { mergeHuds, hudDataProblem } from "./hub-model.js";
+import { mergeHuds, hudDataProblem, snapshotProblem } from "./hub-model.js";
 import { createPollGate, withTimeout, HUD_EXEC_TIMEOUT_MS, pollFailureReason, summarizePollFailures } from "./poll.js";
 import { buildTree, aliasKey, machineId, rowId, pruneFolded, assignSectionColors, SECTION_PALETTE } from "./model.js";
 import { clearDrag, beginTabDrag, hoverTabTarget, dropTab } from "./drag.js";
@@ -175,6 +175,9 @@ export default class SpaceTree extends Plumbing {
   }
 
   recordSuccess(machine, data, at) {
+    // A snapshot that cannot merge alone fails only its machine and keeps the last good one.
+    const problem = snapshotProblem({ machine, data });
+    if (problem) return this.recordFailure(machine, `bad hud data: ${problem}`);
     this.hub.snapshots.set(machine, { machine, data });
     // Merge this machine's result into the move guard's index before lifting its failure.
     this.orch = { ...mergeHuds([...this.hub.snapshots.values()]), lastModel: this.lastModel };

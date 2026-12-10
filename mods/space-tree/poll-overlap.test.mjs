@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { load } from './host.test.mjs';
 import * as poll from './poll.js';
-import { mergeHuds, hudDataProblem } from './hub-model.js';
+import { mergeHuds, hudDataProblem, snapshotProblem } from './hub-model.js';
 
 const hud = model => ({
   code: 0, stdout: JSON.stringify({ runs: [], terminals: [{ address: 't1', model }] }),
@@ -13,7 +13,7 @@ function setup(exec) {
   let now = 0;
   const sleeps = [];
   const Tree = load(new URL('./main.js', import.meta.url), 'SpaceTree', {
-    ...poll, mergeHuds, hudDataProblem, Plumbing: class {}, Date: { now: () => now }, panes: () => [], setShared() {}, exec,
+    ...poll, mergeHuds, hudDataProblem, snapshotProblem, Plumbing: class {}, Date: { now: () => now }, panes: () => [], setShared() {}, exec,
     // pollMachine drops results for machines outside the current set; 'remote' is in it.
     machines: () => [{ name: 'remote' }], spaces: () => [],
   });

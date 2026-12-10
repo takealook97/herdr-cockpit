@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { load, host } from './host.test.mjs';
-import { mergeHuds, hudDataProblem } from './hub-model.js';
+import { mergeHuds, hudDataProblem, snapshotProblem } from './hub-model.js';
 import * as poll from './poll.js';
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
@@ -12,7 +12,7 @@ function setup(options = {}) {
   Object.assign(h, { now: 0, sleeps: [], machineNames: ['remote'] }, options);
   h.cx.sleep = ms => new Promise(resolve => h.sleeps.push({ ms, resolve }));
   const Hub = class { snapshots = new Map(); init() {} sync() {} };
-  const deps = { ...h.deps, ...poll, Hub, mergeHuds, hudDataProblem, Date: { now: () => h.now }, Plumbing: class { init() {} }, initRename() {},
+  const deps = { ...h.deps, ...poll, Hub, mergeHuds, hudDataProblem, snapshotProblem, Date: { now: () => h.now }, Plumbing: class { init() {} }, initRename() {},
     props: () => ({}), localStorage: { getItem() { return null; } },
     createPollGate: () => poll.createPollGate({ now: () => h.now }),
     nextCommand: () => new Promise(() => {}), spaces: () => [], panes: () => [],

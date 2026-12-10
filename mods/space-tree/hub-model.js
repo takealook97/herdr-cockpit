@@ -34,36 +34,76 @@ export function headsFrom(hud = {}, panes = [], spaces = []) {
 
 const isRecord = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 
-// Mirrors agent-list validOrchPayload for the rows mergeHuds reads; null when well formed.
+// String fields the merges read, mirroring hud_panes.go HUDRun/HUDWorker/HUDTerminal.
+const RUN_STRINGS = ['id', 'head_terminal', 'workspace', 'tab', 'mode'];
+const WORKER_STRINGS = ['terminal', 'pane', 'name', 'key', 'family', 'role', 'purpose', 'status', 'label', 'model', 'effort', 'program'];
+const TERMINAL_STRINGS = ['address', 'program', 'model', 'effort', 'cwd'];
+const badString = (row, fields) => fields.find(f => row[f] !== undefined && row[f] !== null && typeof row[f] !== 'string');
+
+function rowProblem(row, fields, what) {
+  if (!isRecord(row)) return `${what} is not an object`;
+  const field = badString(row, fields);
+  return field ? `${what} ${field} is not a string` : null;
+}
+
+// Mirrors agent-list validOrchPayload for the rows the merges read; null when well formed.
 export function hudDataProblem(data) {
   if (!isRecord(data)) return 'not an object';
   if (!Array.isArray(data.runs)) return 'runs is not an array';
   if (!Array.isArray(data.terminals)) return 'terminals is not an array';
   for (const run of data.runs) {
-    if (!isRecord(run)) return 'run is not an object';
+    const problem = rowProblem(run, RUN_STRINGS, 'run');
+    if (problem) return problem;
     if (run.workers === undefined || run.workers === null) continue;
     if (!Array.isArray(run.workers)) return 'run workers is not an array';
-    if (!run.workers.every(w => isRecord(w) && typeof w.terminal === 'string')) return 'worker terminal is not a string';
+    for (const w of run.workers) {
+      if (isRecord(w) && typeof w.terminal !== 'string') return 'worker terminal is not a string';
+      const workerProblem = rowProblem(w, WORKER_STRINGS, 'worker');
+      if (workerProblem) return workerProblem;
+    }
   }
-  if (!data.terminals.every(isRecord)) return 'terminal is not an object';
+  for (const t of data.terminals) {
+    const problem = rowProblem(t, TERMINAL_STRINGS, 'terminal');
+    if (problem) return problem;
+    if (t.labels !== undefined && t.labels !== null
+      && (!isRecord(t.labels) || !Object.values(t.labels).every(v => typeof v === 'string'))) return 'terminal labels is not a string map';
+  }
   return null;
 }
 
-// Poll each machine's local helper. Only unqualified addresses gain a prefix.
-// A malformed stored snapshot is skipped so it cannot break the merge for others.
-export function mergeHuds(all) {
-  const snapshots = all.filter(s => isRecord(s) && isRecord(s.data)
-    && hudDataProblem({ ...s.data, runs: s.data.runs ?? [], terminals: s.data.terminals ?? [] }) === null);
-  const qualify = (machine, address) => !address || !machine || address.includes('/') ? address : `${machine}/${address}`;
+const qualify = (machine, address) => !address || !machine || address.includes('/') ? address : `${machine}/${address}`;
+
+// Merge one machine's snapshot; throws when the snapshot is malformed.
+export function mergeSnapshot(s) {
+  if (!isRecord(s) || !isRecord(s.data)) throw new Error('not an object');
+  const { machine, data } = s;
+  const problem = hudDataProblem({ ...data, runs: data.runs ?? [], terminals: data.terminals ?? [] });
+  if (problem) throw new Error(problem);
   return {
-    orch: snapshots.some(({ data }) => data.orch === true),
-    // Per-machine orch availability; the local helper reports under the empty key.
-    orchMachines: snapshots.filter(({ data }) => data.orch === true).map(({ machine }) => machine ?? ''),
-    terminals: snapshots.flatMap(({ machine, data }) => (data.terminals ?? [])
-      .map(t => ({ ...t, address: qualify(machine, t.address) }))),
-    runs: snapshots.flatMap(({ machine, data }) => (data.runs ?? []).map(r => ({ ...r,
+    orch: data.orch === true,
+    terminals: (data.terminals ?? []).map(t => ({ ...t, address: qualify(machine, t.address) })),
+    runs: (data.runs ?? []).map(r => ({ ...r,
       head_terminal: qualify(machine, r.head_terminal), workspace: qualify(machine, r.workspace), tab: qualify(machine, r.tab),
-      workers: (r.workers ?? []).map(w => ({ ...w, terminal: qualify(machine, w.terminal) })) }))),
+      workers: (r.workers ?? []).map(w => ({ ...w, terminal: qualify(machine, w.terminal) })) })),
+    machine: machine ?? '',
+  };
+}
+
+// Returns the merge problem for one snapshot, or null when it merges cleanly.
+export function snapshotProblem(s) {
+  try { mergeSnapshot(s); return null; } catch (error) { return error?.message || String(error); }
+}
+
+// Poll each machine's local helper. Only unqualified addresses gain a prefix.
+// Each snapshot merges alone, so a malformed one is skipped and cannot break the others.
+export function mergeHuds(all) {
+  const parts = all.flatMap(s => { try { return [mergeSnapshot(s)]; } catch { return []; } });
+  return {
+    orch: parts.some(p => p.orch),
+    // Per-machine orch availability; the local helper reports under the empty key.
+    orchMachines: parts.filter(p => p.orch).map(p => p.machine),
+    terminals: parts.flatMap(p => p.terminals),
+    runs: parts.flatMap(p => p.runs),
   };
 }
 
