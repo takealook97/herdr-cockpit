@@ -71,7 +71,9 @@ export default class SpaceTree extends Plumbing {
       try {
         const names = [...new Set([null, ...machines().map(m => m.name), ...spaces().map(s => s.machine ?? null)])];
         // A machine that left the set must not keep its old error in orchError or the warning.
-        for (const machine of [...this.pollFailures.keys()]) if (!names.includes(machine)) this.pollFailures.delete(machine);
+        let pruned = false;
+        for (const machine of [...this.pollFailures.keys()]) if (!names.includes(machine)) { this.pollFailures.delete(machine); pruned = true; }
+        if (pruned) this.refreshOrchError();
         const results = await Promise.all(names.map(machine => this.pollMachine(cx, machine, token)));
         this.applyOrch(cx, names, results, token);
       } catch (error) {
@@ -132,10 +134,15 @@ export default class SpaceTree extends Plumbing {
     this.hub.snapshots.set(machine, { machine, data });
     this.pollFailures.delete(machine);
     this.lastSuccess.set(machine, at);
-    const left = [...this.pollFailures].pop();
-    this.orchError = left ? orchErrorText(...left) : null;
+    this.refreshOrchError();
     if (machine != null) return;
     setShared("hud.panes.local", { ...data, at });
+  }
+
+  // orchError names the latest remaining failure; the warning reads pollFailures directly.
+  refreshOrchError() {
+    const left = [...this.pollFailures].pop();
+    this.orchError = left ? orchErrorText(...left) : null;
   }
 
   recordFailure(machine, reason) {

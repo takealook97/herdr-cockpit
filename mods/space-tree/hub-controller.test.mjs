@@ -15,7 +15,7 @@ function setup() {
   h.focus = 't1'; h.writes = [];
   h.now = 0;
   const deps = { ...h.deps, ...model, ...poll, Date: { now: () => h.now }, focused: () => ({ terminal: h.focus }),
-    layout: () => layout, spaces: () => h.spaces, panes: () => h.panes, terminals: () => h.terminals,
+    layout: () => h.layout ?? layout, spaces: () => h.spaces, panes: () => h.panes, terminals: () => h.terminals,
     machines: () => [], nextCommand: () => new Promise(resolve => { h.command = resolve; }),
     exec: async (command, args) => {
       if (command === '/bin/bash') {
@@ -504,4 +504,16 @@ test('review: a direct open respects the cooldown of a grid that just failed', a
   assert.equal(notes(), noted);
   h.now = 11000; h.view.open(h.cx, 't1'); await h.flush();
   assert.equal(h.writes.length, 3, 'after the cooldown a direct open retries once');
+});
+
+test('a direct open inside the cooldown skips layout validation and does not extend the cooldown', async () => {
+  const h = setup(); await h.flush(); h.view.open(h.cx, 't1'); await h.flush();
+  assert.equal(h.writes.length, 1);
+  h.layout = { type: 'leaf', id: 'other' };
+  await syncTo(h, 1000, 'A'); h.tick(500); await h.flush();
+  assert.equal(h.writes.length, 1);
+  h.now = 9000; h.view.open(h.cx, 't1'); await h.flush();
+  h.layout = undefined;
+  h.now = 11000; h.view.open(h.cx, 't1'); await h.flush();
+  assert.equal(h.writes.length, 2, 'the grid retries once the original cooldown ends');
 });

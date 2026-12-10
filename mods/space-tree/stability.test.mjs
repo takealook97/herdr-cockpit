@@ -121,3 +121,18 @@ test('a removed machine no longer reports its old poll error', async () => {
   assert.ok(!h.tree.orchError);
   assert.equal(h.tree.staleText(), '');
 });
+
+test('pruning a retired machine recomputes orchError even while every remaining poll is in flight', async () => {
+  let remoteFails = false;
+  const h = setup({ execute: on => on
+    ? (remoteFails ? Promise.resolve({ code: 0, stdout: '{"error":"cannot read runs","runs":[],"terminals":[]}' }) : Promise.resolve(hud()))
+    : new Promise(() => {}) });
+  await h.tick();
+  assert.match(h.tree.pollFailures.get(null), /timed out/);
+  remoteFails = true; h.now = 3000; h.refresh(); await h.tick();
+  assert.equal(h.tree.orchError, 'remote: cannot read runs');
+  h.machineNames = []; h.now = 6000; h.refresh(); await h.tick();
+  assert.doesNotMatch(h.tree.orchError ?? '', /remote/);
+  assert.match(h.tree.orchError, /timed out/);
+  assert.doesNotMatch(h.tree.staleText(), /remote/);
+});

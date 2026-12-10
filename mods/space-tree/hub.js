@@ -124,13 +124,14 @@ export default class Hub {
         do {
           applied = this.request;
           if (this.closed) break;
-          const tree = plainLayout();
-          if (!findNode(tree, 'work-stack') || !findNode(tree, 'hub-grid')) throw new Error('Hub requires the cockpit work-stack layout.');
           const signature = this.gridSignature(), focusedAddress = this.focusedAddress;
           // A grid that failed recently waits out its cooldown, whether a continuation, a sync or a row click on the open hub asks.
           // Opening a closed hub and hiding are user transitions and still write; the shown child is not in the signature.
+          // The guard runs before layout validation so a click inside the cooldown cannot record a new failure.
           const rebuild = attempted !== null || (this.active() && !this.opening);
           if (rebuild && this.coolingDown(signature)) break;
+          const tree = plainLayout();
+          if (!findNode(tree, 'work-stack') || !findNode(tree, 'hub-grid')) { attempted = signature; throw new Error('Hub requires the cockpit work-stack layout.'); }
           this.writingSignature = signature; attempted = signature;
           const next = withStackActive(replaceNode(tree, 'hub-grid', gridFor(this.heads, this.zoomed, focusedAddress)), 'work-stack', this.wantChild());
           await setLayout(next);

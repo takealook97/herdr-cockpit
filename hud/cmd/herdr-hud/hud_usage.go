@@ -437,12 +437,18 @@ func hudWriteCache(cache map[string]hudCacheEntry) error {
 // Defaults and active-space polls may overlap. Merge only fetched entries under
 // a short lock so one poll cannot erase another account's value/backoff.
 func hudMergeCache(updates map[string]hudCacheEntry) error {
+	_, err := hudMergeCacheEntries(updates)
+	return err
+}
+
+// hudMergeCacheEntries merges updates and returns the resulting cache entries.
+func hudMergeCacheEntries(updates map[string]hudCacheEntry) (map[string]hudCacheEntry, error) {
 	if len(updates) == 0 {
-		return nil
+		return nil, nil
 	}
 	unlock, err := hudLockFile(context.Background(), hudCachePath())
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer unlock()
 	cache := hudPruneCache(hudReadCache(), hudNow())
@@ -471,10 +477,10 @@ func hudMergeCache(updates map[string]hudCacheEntry) error {
 		cache[key] = entry
 	}
 	if err := hudWriteCache(cache); err != nil {
-		return err
+		return nil, err
 	}
 	hudAppendUsageEvents(events)
-	return nil
+	return cache, nil
 }
 
 // Discovery metadata is always current; cache entries never retain terminal lists.
@@ -595,10 +601,36 @@ func hudCachedUsageReport(ctx context.Context, accounts []HUDAccount, age time.D
 		}(i, a)
 	}
 	wg.Wait()
-	if err := hudMergeCache(updates); err != nil {
+	merged, err := hudMergeCacheEntries(updates)
+	if err != nil {
 		return out, "cache write failed: " + err.Error()
 	}
-	return out, ""
+	return hudRepliesFromCache(accounts, out, updates, merged), ""
+}
+
+// hudRepliesFromCache rebuilds each fetched account's reply from its merged cache
+// entry, so a newer stored rejection wins over this poll's older success.
+func hudRepliesFromCache(accounts, out []HUDAccount, updates, merged map[string]hudCacheEntry) []HUDAccount {
+	replies := make([]HUDAccount, len(out))
+	copy(replies, out)
+	for i, a := range accounts {
+		key := hudAccountKey(a)
+		if _, fetched := updates[key]; !fetched {
+			continue
+		}
+		entry, ok := merged[key]
+		if !ok {
+			continue
+		}
+		r := hudOverlay(entry.Account, a)
+		r.Error = entry.Error
+		r.Stale = entry.Error != ""
+		if r.Error == "" {
+			r.ErrorKind = ""
+		}
+		replies[i] = r
+	}
+	return replies
 }
 func hudSafeError(err error) string {
 	// Do not copy provider response bodies, credentials or account identifiers into
