@@ -406,11 +406,11 @@ func linearMCPIssues(ctx context.Context, cred linearCred) (linearIssuesPayload,
 	if err != nil {
 		return out, err
 	}
-	list, ok := tools["list_issues"]
-	if !ok || list.InputSchema.Properties["assignee"] == nil {
+	list := legacyTool(tools, "list_issues")
+	if list.InputSchema.Properties["assignee"] == nil {
 		return out, linearError(linearErrBadResponse)
 	}
-	if _, ok := tools["whoami"]; ok {
+	{
 		// Only status treats whoami as best effort; a failed issues fetch is never cached.
 		id, err := s.whoami(ctx)
 		if err != nil {
@@ -501,8 +501,7 @@ func linearMCPIssue(ctx context.Context, cred linearCred, identifier string) (li
 	if err != nil {
 		return linearIssueDetail{}, err
 	}
-	tool, ok := tools["get_issue"]
-	if !ok || tool.InputSchema.Properties["id"] == nil {
+	if legacyTool(tools, "get_issue").InputSchema.Properties["id"] == nil {
 		return linearIssueDetail{}, linearError(linearErrBadResponse)
 	}
 	return s.readIssue(ctx, identifier)
@@ -561,4 +560,26 @@ func (s *mcpSession) readIssue(ctx context.Context, identifier string) (linearIs
 		}
 	}
 	return out, nil
+}
+
+// linearLegacySchemas holds the legacy snake_case tool arguments the hosted
+// Linear MCP server still accepts by name after dropping them from tools/list.
+var linearLegacySchemas = map[string][]string{
+	"whoami":      {},
+	"list_issues": {"assignee", "limit", "orderBy", "fields", "cursor"},
+	"get_issue":   {"id"},
+	"save_issue":  {"id", "state"},
+}
+
+// legacyTool returns the listed tool, or its built-in legacy schema when unlisted.
+func legacyTool(tools map[string]mcpTool, name string) mcpTool {
+	if tool, ok := tools[name]; ok {
+		return tool
+	}
+	tool := mcpTool{Name: name}
+	tool.InputSchema.Properties = map[string]json.RawMessage{}
+	for _, key := range linearLegacySchemas[name] {
+		tool.InputSchema.Properties[key] = json.RawMessage(`{}`)
+	}
+	return tool
 }

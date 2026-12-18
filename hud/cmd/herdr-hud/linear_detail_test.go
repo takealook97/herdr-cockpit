@@ -223,7 +223,7 @@ func TestLinearIssueMCPErrors(t *testing.T) {
 		noTool             bool
 		wantCalls          int
 	}{
-		{"missing tool", "", linearErrBadResponse, true, 3},
+		{"unlisted tool falls back to empty reply", "", linearErrBadResponse, true, 4},
 		{"missing issue", `{"isError":true,"content":[{"type":"text","text":"Issue not found: ` + linearTestMCPToken + `"}]}`, linearErrNotFound, false, 4},
 		{"missing entity in text", linearDetailMCPResult("Entity not found"), linearErrNotFound, false, 4},
 		{"missing named issue", linearDetailMCPResult(`Issue "FIX-12" was not found`), linearErrNotFound, false, 4},

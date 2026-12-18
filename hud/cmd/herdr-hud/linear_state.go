@@ -190,8 +190,8 @@ func linearMCPChangeState(ctx context.Context, cred linearCred, identifier strin
 	if err != nil {
 		return linearStatePayload{}, err
 	}
-	get := tools["get_issue"].InputSchema.Properties
-	save := tools["save_issue"].InputSchema.Properties
+	get := legacyTool(tools, "get_issue").InputSchema.Properties
+	save := legacyTool(tools, "save_issue").InputSchema.Properties
 	if get["id"] == nil || save["id"] == nil || save["state"] == nil {
 		return linearStatePayload{}, linearError(linearErrBadResponse)
 	}
